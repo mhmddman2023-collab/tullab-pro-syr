@@ -1,0 +1,648 @@
+import React, { useRef, useState } from 'react';
+import {
+  Award,
+  Bell,
+  BookOpen,
+  Camera,
+  ChevronLeft,
+  FileText,
+  Globe,
+  Heart,
+  Info,
+  Loader2,
+  LogIn,
+  LogOut,
+  Moon,
+  Share2,
+  Shield,
+  Sun,
+  Trash2,
+  User,
+  UserPlus,
+} from 'lucide-react';
+import { useApp } from '../context/AppContext';
+import { useAuth } from '../context/AuthContext';
+import {
+  deleteAvatarFile,
+  removeAvatar,
+  updateUserAvatarUrl,
+  uploadAvatar,
+} from '../services/dataService';
+import { isValidSafeUrl, toUserFriendlyError } from '../lib/errors';
+
+export function SettingsPage() {
+  const {
+    t,
+    lang,
+    setLang,
+    theme,
+    setTheme,
+    notificationsEnabled,
+    setNotificationsEnabled,
+    navigate,
+    openGuestGate,
+    showToast,
+  } = useApp();
+  const {
+    user,
+    loading: authLoading,
+    isAuthenticated,
+    isVerifiedMember,
+    profile,
+    refreshProfile,
+    signOut,
+  } = useAuth();
+  const Chevron = ChevronLeft;
+
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const [confirmRemoveAvatar, setConfirmRemoveAvatar] = useState(false);
+  const avatarInputRef = useRef<HTMLInputElement>(null);
+
+  const avatarUrl =
+    profile?.avatar_url && isValidSafeUrl(profile.avatar_url) ? profile.avatar_url : null;
+
+  const displayName =
+    profile?.full_name ||
+    (typeof user?.user_metadata?.full_name === 'string' && user.user_metadata.full_name.trim()
+      ? user.user_metadata.full_name.trim()
+      : '') ||
+    profile?.email ||
+    user?.email ||
+    '';
+
+  const displayEmail = profile?.email || user?.email || '';
+
+  const handleCardAvatarChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !user || avatarBusy) return;
+
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      showToast(
+        lang === 'ar'
+          ? 'اختر صورة بصيغة JPG أو PNG أو WEBP.'
+          : 'Choose a JPG, PNG, or WEBP image.',
+        'error'
+      );
+      return;
+    }
+    if (file.size > 4 * 1024 * 1024) {
+      showToast(
+        lang === 'ar'
+          ? 'حجم الصورة يجب ألا يتجاوز 4 ميغابايت.'
+          : 'Image size must not exceed 4 MB.',
+        'error'
+      );
+      return;
+    }
+
+    setAvatarBusy(true);
+    setConfirmRemoveAvatar(false);
+    const previousUrl = profile?.avatar_url ?? null;
+    try {
+      const nextUrl = await uploadAvatar(user.id, file);
+      await updateUserAvatarUrl(user.id, nextUrl);
+      if (previousUrl && previousUrl !== nextUrl) {
+        try {
+          await deleteAvatarFile(user.id, previousUrl);
+        } catch {
+          // Non-fatal cleanup
+        }
+      }
+      await refreshProfile();
+      showToast(
+        lang === 'ar' ? 'تم تحديث الصورة الشخصية بنجاح.' : 'Profile picture updated successfully.',
+        'success'
+      );
+    } catch (err) {
+      showToast(toUserFriendlyError(err, lang), 'error');
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
+
+  const handleCardAvatarRemove = async () => {
+    if (!user || !avatarUrl || avatarBusy) return;
+    setAvatarBusy(true);
+    try {
+      await removeAvatar(user.id, profile?.avatar_url);
+      await refreshProfile();
+      setConfirmRemoveAvatar(false);
+      showToast(
+        lang === 'ar' ? 'تمت إزالة الصورة الشخصية.' : 'Profile picture removed.',
+        'success'
+      );
+    } catch (err) {
+      showToast(toUserFriendlyError(err, lang), 'error');
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
+
+  const handleShareApp = async () => {
+    const shareUrl = window.location.origin;
+    const shareText =
+      lang === 'ar'
+        ? `تطبيق طلاب برو (TULLAB PRO) — ادرس بذكاء، ووفّر أكثر: ${shareUrl}`
+        : `TULLAB PRO — Study Smarter, Save More: ${shareUrl}`;
+
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: 'TULLAB PRO | طلاب برو',
+          text: shareText,
+          url: shareUrl,
+        });
+        return;
+      } catch {
+        // user canceled share sheet
+      }
+    }
+
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      showToast(t.settings.shareCopied, 'success');
+    } catch {
+      showToast(shareUrl, 'info');
+    }
+  };
+
+  const handleFavoritesClick = () => {
+    if (!isAuthenticated) {
+      openGuestGate();
+    } else if (!isVerifiedMember) {
+      navigate('verify-email', { bypassGate: true });
+    } else {
+      navigate('favorites');
+    }
+  };
+
+  const handleRewardsClick = () => {
+    if (!isAuthenticated) {
+      openGuestGate();
+    } else if (!isVerifiedMember) {
+      navigate('verify-email', { bypassGate: true });
+    } else {
+      navigate('rewards');
+    }
+  };
+
+  return (
+    <div className="space-y-6 animate-fade-up">
+      {/* A. ACCOUNT HEADER */}
+      <section className="tp-hero-wallpaper rounded-3xl p-6 text-white shadow-md">
+        {isAuthenticated && authLoading && !profile ? (
+          <div className="flex items-center gap-4 animate-pulse" aria-busy="true">
+            <div className="w-16 h-16 rounded-2xl bg-white/15 shrink-0" />
+            <div className="flex-1 space-y-2.5">
+              <div className="h-3 w-24 rounded-full bg-white/15" />
+              <div className="h-5 w-44 rounded-full bg-white/20" />
+              <div className="h-3 w-36 rounded-full bg-white/12" />
+            </div>
+          </div>
+        ) : isAuthenticated ? (
+          <div className="space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+              <div className="flex items-center gap-4 min-w-0 flex-1">
+                <div className="relative shrink-0">
+                  <div className="w-16 h-16 rounded-2xl bg-white/15 border-2 border-[#E4C981]/60 flex items-center justify-center overflow-hidden">
+                    {avatarBusy ? (
+                      <Loader2 className="w-6 h-6 animate-spin text-[#E4C981]" />
+                    ) : avatarUrl ? (
+                      <img
+                        src={avatarUrl}
+                        alt={displayName}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <User className="w-8 h-8 text-white/90" />
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={avatarBusy}
+                    onClick={() => avatarInputRef.current?.click()}
+                    aria-label={lang === 'ar' ? 'رفع صورة شخصية' : 'Upload profile picture'}
+                    title={lang === 'ar' ? 'رفع صورة شخصية' : 'Upload profile picture'}
+                    className="absolute -bottom-1.5 -end-1.5 w-7 h-7 rounded-lg bg-[#E4C981] hover:bg-[#D4B46A] text-[#21103A] flex items-center justify-center shadow cursor-pointer disabled:opacity-60 transition-colors"
+                  >
+                    <Camera className="w-3.5 h-3.5" />
+                  </button>
+
+                  {avatarUrl && (
+                    <button
+                      type="button"
+                      disabled={avatarBusy}
+                      onClick={() => setConfirmRemoveAvatar((prev) => !prev)}
+                      aria-label={lang === 'ar' ? 'إزالة الصورة الشخصية' : 'Remove profile picture'}
+                      title={lang === 'ar' ? 'إزالة الصورة الشخصية' : 'Remove profile picture'}
+                      className="absolute -top-1.5 -start-1.5 w-6 h-6 rounded-lg bg-[#2A144A]/90 hover:bg-[#9E2242] border border-white/25 text-white flex items-center justify-center shadow cursor-pointer disabled:opacity-60 transition-colors"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  )}
+
+                  <input
+                    ref={avatarInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    className="hidden"
+                    onChange={handleCardAvatarChange}
+                  />
+                </div>
+
+                <div className="min-w-0">
+                  {isVerifiedMember ? (
+                    <div className="text-[11px] font-semibold text-[#E4C981] mb-0.5">
+                      {t.verifiedMember}
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => navigate('verify-email', { bypassGate: true })}
+                      className="text-[11px] font-semibold text-[#E4C981] hover:underline mb-0.5 cursor-pointer"
+                    >
+                      {lang === 'ar' ? 'بانتظار تفعيل البريد الإلكتروني' : 'Email verification pending'}
+                    </button>
+                  )}
+                  <h1 className="text-xl font-extrabold truncate">{displayName}</h1>
+                  {displayEmail && (
+                    <p dir="ltr" className="text-xs text-white/80 truncate mt-0.5">
+                      {displayEmail}
+                    </p>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {avatarUrl && confirmRemoveAvatar && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white/10 border border-white/15 px-3.5 py-2.5 text-xs">
+                <span className="font-semibold text-white/95">
+                  {lang === 'ar'
+                    ? 'هل تريد إزالة صورتك الشخصية والعودة للصورة الافتراضية؟'
+                    : 'Remove your profile picture and return to the default avatar?'}
+                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={avatarBusy}
+                    onClick={handleCardAvatarRemove}
+                    className="min-h-[32px] px-3 rounded-lg bg-[#D64565] hover:bg-[#BE3352] text-white font-bold cursor-pointer disabled:opacity-60 transition-colors"
+                  >
+                    {lang === 'ar' ? 'تأكيد الإزالة' : 'Remove'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={avatarBusy}
+                    onClick={() => setConfirmRemoveAvatar(false)}
+                    className="min-h-[32px] px-3 rounded-lg bg-white/15 hover:bg-white/25 text-white font-semibold cursor-pointer transition-colors"
+                  >
+                    {lang === 'ar' ? 'إلغاء' : 'Cancel'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="space-y-5">
+            <div className="flex items-center gap-4">
+              <div className="w-16 h-16 rounded-2xl bg-white/12 border-2 border-[#E4C981]/40 flex items-center justify-center shrink-0">
+                <User className="w-8 h-8 text-[#F0DA98]" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-[#E4C981] mb-0.5">
+                  {t.settings.guestHeaderTitle}
+                </div>
+                <h1 className="text-lg sm:text-xl font-extrabold leading-tight">
+                  TULLAB PRO | طلاب برو
+                </h1>
+                <p className="text-xs sm:text-sm text-white/80 mt-0.5">
+                  {t.settings.brandSlogan}
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => navigate('login', { bypassGate: true })}
+                className="min-h-[46px] px-4 rounded-xl bg-[#E4C981] hover:bg-[#D4B46A] text-[#21103A] text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+              >
+                <LogIn className="w-4 h-4" />
+                <span>{t.signIn}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('register', { bypassGate: true })}
+                className="min-h-[46px] px-4 rounded-xl bg-white/12 hover:bg-white/22 border border-white/25 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+              >
+                <UserPlus className="w-4 h-4" />
+                <span>{t.createAccount}</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* B. SETTINGS */}
+      <section className="space-y-3">
+        <h2 className="text-sm font-extrabold text-[#3C3252] dark:text-[#D5CCE6] px-1">
+          {t.settings.settingsSection}
+        </h2>
+        <div className="bg-white dark:bg-[#191327] rounded-3xl p-5 border border-[#E7E2F1] dark:border-[#2C2244] space-y-5 shadow-sm">
+          {/* Notifications Settings */}
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-xl bg-[#F3EEFB] dark:bg-[#2A1F42] text-[#4F2987] dark:text-[#E4C981] flex items-center justify-center shrink-0">
+                <Bell className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-sm font-bold text-[#1A1328] dark:text-[#F4EFFB]">
+                  {t.settings.notificationsPref}
+                </div>
+                <div className="text-xs text-[#6D6282] dark:text-[#ACA0C3] truncate">
+                  {t.settings.notificationsDesc}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={notificationsEnabled}
+              onClick={() => {
+                const next = !notificationsEnabled;
+                setNotificationsEnabled(next);
+                showToast(
+                  next ? t.settings.notificationsOn : t.settings.notificationsOff,
+                  'info'
+                );
+              }}
+              className={`relative w-12 h-7 rounded-full transition-colors cursor-pointer shrink-0 ${
+                notificationsEnabled
+                  ? 'bg-[#4F2987]'
+                  : 'bg-[#D3CBE3] dark:bg-[#352B4C]'
+              }`}
+            >
+              <span
+                className={`absolute top-1 w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                  notificationsEnabled ? 'left-1' : 'right-1'
+                }`}
+              />
+            </button>
+          </div>
+
+          <div className="h-px bg-[#F0ECF7] dark:bg-[#2A2040]" />
+
+          {/* Application Language */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-xl bg-[#F3EEFB] dark:bg-[#2A1F42] text-[#4F2987] dark:text-[#E4C981] flex items-center justify-center shrink-0">
+                <Globe className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-sm font-bold text-[#1A1328] dark:text-[#F4EFFB]">
+                  {t.settings.language}
+                </div>
+                <div className="text-xs text-[#6D6282] dark:text-[#ACA0C3] truncate">
+                  {t.settings.languageDesc}
+                </div>
+              </div>
+            </div>
+            <div className="inline-flex p-1 rounded-xl bg-[#F4F0FA] dark:bg-[#120D1D] border border-[#E4DCF2] dark:border-[#2C2244] self-start sm:self-center">
+              <button
+                type="button"
+                onClick={() => setLang('ar')}
+                className={`min-h-[38px] px-4 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                  lang === 'ar'
+                    ? 'bg-[#4F2987] text-white'
+                    : 'text-[#5C5172] dark:text-[#BCB2D0]'
+                }`}
+              >
+                {t.settings.arabic}
+              </button>
+              <button
+                type="button"
+                onClick={() => setLang('en')}
+                className={`min-h-[38px] px-4 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                  lang === 'en'
+                    ? 'bg-[#4F2987] text-white'
+                    : 'text-[#5C5172] dark:text-[#BCB2D0]'
+                }`}
+              >
+                {t.settings.english}
+              </button>
+            </div>
+          </div>
+
+          <div className="h-px bg-[#F0ECF7] dark:bg-[#2A2040]" />
+
+          {/* Application Appearance */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-xl bg-[#F3EEFB] dark:bg-[#2A1F42] text-[#4F2987] dark:text-[#E4C981] flex items-center justify-center shrink-0">
+                {theme === 'light' ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
+              </div>
+              <div className="min-w-0">
+                <div className="text-sm font-bold text-[#1A1328] dark:text-[#F4EFFB]">
+                  {t.settings.appearance}
+                </div>
+                <div className="text-xs text-[#6D6282] dark:text-[#ACA0C3] truncate">
+                  {t.settings.appearanceDesc}
+                </div>
+              </div>
+            </div>
+            <div className="inline-flex p-1 rounded-xl bg-[#F4F0FA] dark:bg-[#120D1D] border border-[#E4DCF2] dark:border-[#2C2244] self-start sm:self-center">
+              <button
+                type="button"
+                onClick={() => setTheme('light')}
+                className={`min-h-[38px] px-4 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                  theme === 'light'
+                    ? 'bg-[#4F2987] text-white'
+                    : 'text-[#5C5172] dark:text-[#BCB2D0]'
+                }`}
+              >
+                {t.settings.light}
+              </button>
+              <button
+                type="button"
+                onClick={() => setTheme('dark')}
+                className={`min-h-[38px] px-4 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                  theme === 'dark'
+                    ? 'bg-[#4F2987] text-white'
+                    : 'text-[#5C5172] dark:text-[#BCB2D0]'
+                }`}
+              >
+                {t.settings.dark}
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* C. POINTS & REWARDS */}
+      <section className="space-y-3">
+        <h2 className="text-sm font-extrabold text-[#3C3252] dark:text-[#D5CCE6] px-1">
+          {t.settings.rewardsSection}
+        </h2>
+        <button
+          type="button"
+          onClick={handleRewardsClick}
+          className="w-full bg-white dark:bg-[#191327] rounded-3xl p-5 border border-[#E7E2F1] dark:border-[#2C2244] hover:border-[#4F2987]/50 transition-colors flex items-center justify-between gap-4 text-start cursor-pointer shadow-sm"
+        >
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#4F2987] to-[#2E1750] text-[#E4C981] flex items-center justify-center shrink-0">
+              <Award className="w-6 h-6" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-sm font-extrabold text-[#1A1328] dark:text-[#F4EFFB]">
+                {t.settings.rewardsSection}
+              </div>
+              <p className="text-xs text-[#6D6282] dark:text-[#ACA0C3] mt-0.5 leading-relaxed">
+                {isVerifiedMember ? t.settings.rewardsDesc : t.settings.rewardsGuestDesc}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {isVerifiedMember && profile && (
+              <span className="text-base font-extrabold tabular-nums text-[#4F2987] dark:text-[#E4C981]">
+                {profile.points_balance}
+              </span>
+            )}
+            <Chevron className="w-4 h-4 text-[#8E82A6]" />
+          </div>
+        </button>
+      </section>
+
+      {/* D. MORE */}
+      <section className="space-y-3">
+        <h2 className="text-sm font-extrabold text-[#3C3252] dark:text-[#D5CCE6] px-1">
+          {t.settings.moreSection}
+        </h2>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <SettingsLinkCard
+            icon={Shield}
+            title={t.settings.privacy}
+            desc={t.settings.privacyDesc}
+            chevron={Chevron}
+            onClick={() => navigate('privacy')}
+          />
+          <SettingsLinkCard
+            icon={FileText}
+            title={t.settings.terms}
+            desc={t.settings.termsDesc}
+            chevron={Chevron}
+            onClick={() => navigate('terms')}
+          />
+          <SettingsLinkCard
+            icon={Info}
+            title={t.settings.about}
+            desc={t.settings.aboutDesc}
+            chevron={Chevron}
+            onClick={() => navigate('about')}
+          />
+          <SettingsLinkCard
+            icon={BookOpen}
+            title={t.settings.userGuide}
+            desc={t.settings.userGuideDesc}
+            chevron={Chevron}
+            onClick={() => navigate('guide')}
+          />
+          <SettingsLinkCard
+            icon={Share2}
+            title={t.settings.shareApp}
+            desc={t.settings.shareAppDesc}
+            chevron={Chevron}
+            onClick={handleShareApp}
+            className="md:col-span-2"
+          />
+        </div>
+      </section>
+
+      {/* E. ACCOUNT */}
+      <section className="space-y-3">
+        <h2 className="text-sm font-extrabold text-[#3C3252] dark:text-[#D5CCE6] px-1">
+          {t.settings.accountSection}
+        </h2>
+        <div className="space-y-3">
+          <SettingsLinkCard
+            icon={Heart}
+            title={t.settings.favorites}
+            desc={t.settings.favoritesDesc}
+            chevron={Chevron}
+            onClick={handleFavoritesClick}
+          />
+
+          {!isAuthenticated ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <SettingsLinkCard
+                icon={LogIn}
+                title={t.signIn}
+                desc={t.settings.loginDesc}
+                chevron={Chevron}
+                onClick={() => navigate('login', { bypassGate: true })}
+              />
+              <SettingsLinkCard
+                icon={UserPlus}
+                title={t.createAccount}
+                desc={t.settings.registerDesc}
+                chevron={Chevron}
+                onClick={() => navigate('register', { bypassGate: true })}
+              />
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={async () => {
+                await signOut();
+                navigate('home', { bypassGate: true });
+              }}
+              className="w-full min-h-[50px] rounded-2xl bg-white dark:bg-[#191327] border border-[#F0CCD5] dark:border-[#5D2735] text-[#9E2242] dark:text-[#F5A8BA] hover:bg-[#FDF2F4] dark:hover:bg-[#3A1922] text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors shadow-sm"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>{t.settings.logout}</span>
+            </button>
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function SettingsLinkCard({
+  icon: Icon,
+  title,
+  desc,
+  chevron: Chevron,
+  onClick,
+  className = '',
+}: {
+  icon: React.ComponentType<{ className?: string }>;
+  title: string;
+  desc: string;
+  chevron: React.ComponentType<{ className?: string }>;
+  onClick: () => void;
+  className?: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`w-full bg-white dark:bg-[#191327] rounded-2xl p-4 border border-[#E7E2F1] dark:border-[#2C2244] hover:border-[#4F2987]/50 transition-colors flex items-center justify-between gap-3 text-start cursor-pointer shadow-sm ${className}`}
+    >
+      <div className="flex items-center gap-3 min-w-0">
+        <div className="w-10 h-10 rounded-xl bg-[#F3EEFB] dark:bg-[#2A1F42] text-[#4F2987] dark:text-[#E4C981] flex items-center justify-center shrink-0">
+          <Icon className="w-5 h-5" />
+        </div>
+        <div className="min-w-0">
+          <div className="text-sm font-bold text-[#1A1328] dark:text-[#F4EFFB] truncate">
+            {title}
+          </div>
+          <div className="text-xs text-[#6D6282] dark:text-[#ACA0C3] truncate mt-0.5">{desc}</div>
+        </div>
+      </div>
+      <Chevron className="w-4 h-4 text-[#8E82A6] shrink-0" />
+    </button>
+  );
+}

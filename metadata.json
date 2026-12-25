@@ -1,0 +1,6 @@
+{
+  "name": "TULLAB PRO | طلاب برو",
+  "description": "المنصة الطلابية السورية المتكاملة للخدمات الجامعية والعروض الموثقة ومساعد الدراسة الذكي والمكافآت.",
+  "requestFramePermissions": ["geolocation", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

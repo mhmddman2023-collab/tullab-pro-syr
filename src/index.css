@@ -1,0 +1,658 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-ar: 'Cairo', system-ui, -apple-system, sans-serif;
+    --font-en: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+    --tp-purple-950: #21103A;
+    --tp-purple-900: #2E1750;
+    --tp-purple-800: #3D1F69;
+    --tp-purple-700: #4F2987;
+    --tp-purple-600: #6334A8;
+    --tp-gold: #D4B46A;
+    --tp-canvas-light: #F6F5F9;
+    --tp-canvas-dark: #0D0A14;
+  }
+
+  html {
+    font-family: var(--font-ar);
+    scroll-behavior: smooth;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  html[lang="en"] {
+    font-family: var(--font-en);
+  }
+
+  body {
+    overflow-x: hidden;
+    background-color: var(--tp-canvas-light);
+    color: #1A1328;
+  }
+
+  html.dark body {
+    background-color: var(--tp-canvas-dark);
+    color: #F2EEF8;
+  }
+
+  h1, h2, h3 {
+    text-wrap: balance;
+  }
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle Islamic geometric lattice overlay inspired by reference wallpaper */
+.tp-lattice-bg {
+  background-image: url("data:image/svg+xml,%3Csvg width='96' height='96' viewBox='0 0 96 96' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' stroke='%234F2987' stroke-opacity='0.045' stroke-width='1'%3E%3Cpath d='M48 0L60 36L96 48L60 60L48 96L36 60L0 48L36 36Z'/%3E%3Cpath d='M48 16L70 26L80 48L70 70L48 80L26 70L16 48L26 26Z'/%3E%3Crect x='28' y='28' width='40' height='40' transform='rotate(45 48 48)'/%3E%3C/g%3E%3C/svg%3E");
+  background-size: 96px 96px;
+}
+
+.dark .tp-lattice-bg {
+  background-image: url("data:image/svg+xml,%3Csvg width='96' height='96' viewBox='0 0 96 96' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' stroke='%23D4B46A' stroke-opacity='0.045' stroke-width='1'%3E%3Cpath d='M48 0L60 36L96 48L60 60L48 96L36 60L0 48L36 36Z'/%3E%3Cpath d='M48 16L70 26L80 48L70 70L48 80L26 70L16 48L26 26Z'/%3E%3Crect x='28' y='28' width='40' height='40' transform='rotate(45 48 48)'/%3E%3C/g%3E%3C/svg%3E");
+}
+
+.tp-hero-wallpaper {
+  background-image:
+    linear-gradient(160deg, rgba(33, 16, 58, 0.88) 0%, rgba(61, 31, 105, 0.82) 55%, rgba(33, 16, 58, 0.94) 100%),
+    url("/assets/aistudio/Gemini_Generated_Image_742c73dc8c7b0629_b9409af8.jpeg");
+  background-size: cover;
+  background-position: center;
+}
+
+.tp-splash-wallpaper {
+  background-image:
+    radial-gradient(circle at 50% 42%, rgba(120, 72, 194, 0.25) 0%, rgba(24, 11, 43, 0.62) 70%),
+    url("/assets/aistudio/Gemini_Generated_Image_742c73dc8c7b0629_b9409af8.jpeg");
+  background-size: cover;
+  background-position: center;
+}
+
+/* Smooth safe-area bottom spacing for touch devices */
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+/* Scrollbar polish */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Smooth entrance transitions (compositor-only) */
+@keyframes tpFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes tpSheetUp {
+  from {
+    opacity: 0;
+    transform: translateY(28px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-up {
+  animation: tpFadeUp 260ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-sheet-up {
+  animation: tpSheetUp 240ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Premium Splash Screen Choreography (compositor-only) */
+@keyframes tpSplashLogoIn {
+  0% {
+    opacity: 0;
+    transform: translateY(12px) scale(0.84);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes tpSplashGlow {
+  0%, 100% {
+    transform: scale(1);
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.38), 0 0 0 0 rgba(228, 201, 129, 0.16);
+  }
+  50% {
+    transform: scale(1.025);
+    box-shadow: 0 24px 56px rgba(0, 0, 0, 0.42), 0 0 28px 4px rgba(228, 201, 129, 0.22);
+  }
+}
+
+@keyframes tpSplashTextUp {
+  0% {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes tpSplashFade {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes tpSplashProgress {
+  0% {
+    transform: scaleX(0);
+  }
+  100% {
+    transform: scaleX(1);
+  }
+}
+
+.tp-splash-logo {
+  animation:
+    tpSplashLogoIn 900ms cubic-bezier(0.16, 1, 0.3, 1) 120ms both,
+    tpSplashGlow 3.2s ease-in-out 1050ms infinite;
+  will-change: transform, opacity;
+}
+
+.tp-splash-title-ar {
+  animation: tpSplashTextUp 780ms cubic-bezier(0.16, 1, 0.3, 1) 520ms both;
+  will-change: transform, opacity;
+}
+
+.tp-splash-title-en {
+  animation: tpSplashTextUp 780ms cubic-bezier(0.16, 1, 0.3, 1) 860ms both;
+  will-change: transform, opacity;
+}
+
+.tp-splash-tagline {
+  animation: tpSplashFade 720ms cubic-bezier(0.16, 1, 0.3, 1) 1180ms both;
+}
+
+.tp-splash-loader {
+  animation: tpSplashFade 680ms ease-out 1360ms both;
+}
+
+.tp-splash-progress-fill {
+  transform-origin: left center;
+  animation: tpSplashProgress 4600ms cubic-bezier(0.22, 0.61, 0.36, 1) 180ms both;
+  will-change: transform;
+}
+
+[dir="rtl"] .tp-splash-progress-fill {
+  transform-origin: right center;
+}
+
+/* Signature AI Study Assistant Robot Animations */
+@keyframes tpRobotFloat {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-2.4px);
+  }
+}
+
+@keyframes tpRobotShadow {
+  0%, 100% {
+    transform: scaleX(1);
+    opacity: 0.48;
+  }
+  50% {
+    transform: scaleX(0.8);
+    opacity: 0.28;
+  }
+}
+
+@keyframes tpRobotHeadSway {
+  0%, 100% {
+    transform: rotate(0deg);
+  }
+  26% {
+    transform: rotate(-4.2deg);
+  }
+  72% {
+    transform: rotate(4.2deg);
+  }
+}
+
+@keyframes tpRobotBodyBreath {
+  0%, 100% {
+    transform: scaleY(1);
+  }
+  50% {
+    transform: scaleY(1.03);
+  }
+}
+
+@keyframes tpRobotArmWave {
+  0%, 100% {
+    transform: rotate(0deg);
+  }
+  18% {
+    transform: rotate(15deg);
+  }
+  30% {
+    transform: rotate(-8deg);
+  }
+  42% {
+    transform: rotate(14deg);
+  }
+  54% {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes tpRobotArmIdle {
+  0%, 100% {
+    transform: rotate(0deg);
+  }
+  50% {
+    transform: rotate(-6deg);
+  }
+}
+
+@keyframes tpRobotAntL {
+  0%, 100% {
+    transform: rotate(0deg);
+  }
+  50% {
+    transform: rotate(-5deg);
+  }
+}
+
+@keyframes tpRobotAntR {
+  0%, 100% {
+    transform: rotate(0deg);
+  }
+  50% {
+    transform: rotate(5deg);
+  }
+}
+
+@keyframes tpRobotEyeShift {
+  0%, 16%, 38%, 62%, 100% {
+    transform: translate(0px, 0px);
+  }
+  22%, 32% {
+    transform: translate(1.4px, -0.35px);
+  }
+  68%, 78% {
+    transform: translate(-1.4px, -0.25px);
+  }
+}
+
+@keyframes tpRobotBlink {
+  0%, 34%, 38%, 41%, 44%, 88%, 92%, 100% {
+    transform: scaleY(1);
+  }
+  36%, 42.5%, 90% {
+    transform: scaleY(0.1);
+  }
+}
+
+@keyframes tpRobotExprNormal {
+  0%, 62%, 88%, 100% {
+    opacity: 1;
+  }
+  66%, 84% {
+    opacity: 0;
+  }
+}
+
+@keyframes tpRobotExprHappy {
+  0%, 62%, 88%, 100% {
+    opacity: 0;
+  }
+  66%, 84% {
+    opacity: 1;
+  }
+}
+
+@keyframes tpRobotAntenna {
+  0%, 100% {
+    opacity: 0.78;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.12);
+  }
+}
+
+@keyframes tpRobotCore {
+  0%, 100% {
+    opacity: 0.85;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.16);
+  }
+}
+
+.tp-robot-float {
+  animation: tpRobotFloat 3.2s ease-in-out infinite;
+  will-change: transform;
+}
+
+.tp-robot-shadow {
+  transform-origin: 32px 59.2px;
+  animation: tpRobotShadow 3.2s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.tp-robot-head {
+  transform-origin: 32px 39px;
+  animation: tpRobotHeadSway 5s ease-in-out infinite;
+  will-change: transform;
+}
+
+.tp-robot-body {
+  transform-origin: 32px 48px;
+  animation: tpRobotBodyBreath 3.2s ease-in-out infinite;
+  will-change: transform;
+}
+
+.tp-robot-arm-wave {
+  transform-origin: 43.5px 45px;
+  animation: tpRobotArmWave 4.6s ease-in-out infinite;
+  will-change: transform;
+}
+
+.tp-robot-arm-idle {
+  transform-origin: 20.5px 44px;
+  animation: tpRobotArmIdle 4.6s ease-in-out infinite;
+  will-change: transform;
+}
+
+.tp-robot-ant-l {
+  transform-origin: 23.2px 16.2px;
+  animation: tpRobotAntL 3.4s ease-in-out infinite;
+  will-change: transform;
+}
+
+.tp-robot-ant-r {
+  transform-origin: 40.8px 16.2px;
+  animation: tpRobotAntR 3.4s ease-in-out infinite 0.3s;
+  will-change: transform;
+}
+
+.tp-robot-eye-shift {
+  animation: tpRobotEyeShift 6.4s ease-in-out infinite;
+  will-change: transform;
+}
+
+.tp-robot-eyes {
+  transform-origin: 32px 26.9px;
+  animation: tpRobotBlink 4.8s ease-in-out infinite;
+  will-change: transform;
+}
+
+.tp-robot-expr-normal {
+  animation: tpRobotExprNormal 8.4s ease-in-out infinite;
+}
+
+.tp-robot-expr-happy {
+  animation: tpRobotExprHappy 8.4s ease-in-out infinite;
+}
+
+.tp-robot-antenna {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: tpRobotAntenna 2.2s ease-in-out infinite;
+}
+
+.tp-robot-core {
+  transform-origin: 32px 47.8px;
+  animation: tpRobotCore 2.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-fade-up,
+  .animate-sheet-up,
+  .tp-splash-logo,
+  .tp-splash-title-ar,
+  .tp-splash-title-en,
+  .tp-splash-tagline,
+  .tp-splash-loader,
+  .tp-splash-progress-fill,
+  .tp-robot-float,
+  .tp-robot-shadow,
+  .tp-robot-head,
+  .tp-robot-body,
+  .tp-robot-arm-wave,
+  .tp-robot-arm-idle,
+  .tp-robot-ant-l,
+  .tp-robot-ant-r,
+  .tp-robot-eye-shift,
+  .tp-robot-eyes,
+  .tp-robot-expr-normal,
+  .tp-robot-expr-happy,
+  .tp-robot-antenna,
+  .tp-robot-core {
+    animation: none;
+  }
+  .tp-robot-expr-happy {
+    opacity: 0;
+  }
+}
+
+/* Functional Voice Assistant States for AiRobotIcon */
+@keyframes tpRobotSpeakBar {
+  0%, 100% {
+    transform: scaleY(0.45);
+  }
+  50% {
+    transform: scaleY(1.1);
+  }
+}
+
+@keyframes tpRobotListenPulse {
+  0%, 100% {
+    filter: drop-shadow(0 0 0 rgba(110, 231, 183, 0));
+  }
+  50% {
+    filter: drop-shadow(0 0 8px rgba(110, 231, 183, 0.72));
+  }
+}
+
+@keyframes tpRobotThinkTilt {
+  0%, 100% {
+    transform: rotate(-6deg);
+  }
+  50% {
+    transform: rotate(6deg);
+  }
+}
+
+@keyframes tpRobotHoldRing {
+  from {
+    stroke-dashoffset: 251.33;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.tp-robot-state-listening {
+  animation: tpRobotListenPulse 1.3s ease-in-out infinite;
+}
+
+.tp-robot-state-listening .tp-robot-expr-happy {
+  animation: none;
+  opacity: 0;
+}
+
+.tp-robot-state-listening .tp-robot-expr-normal {
+  animation: none;
+  opacity: 1;
+}
+
+.tp-robot-state-thinking .tp-robot-head {
+  animation: tpRobotThinkTilt 1.1s ease-in-out infinite;
+}
+
+.tp-robot-state-thinking .tp-robot-core {
+  animation-duration: 0.75s;
+}
+
+.tp-robot-state-speaking .tp-robot-expr-happy {
+  animation: none;
+  opacity: 0;
+}
+
+.tp-robot-state-speaking .tp-robot-expr-normal {
+  animation: none;
+  opacity: 1;
+}
+
+.tp-robot-speak-bars rect {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: tpRobotSpeakBar 0.45s ease-in-out infinite;
+}
+
+.tp-robot-speak-bars rect:nth-child(2) {
+  animation-delay: 0.14s;
+}
+
+.tp-robot-speak-bars rect:nth-child(3) {
+  animation-delay: 0.28s;
+}
+
+.tp-robot-state-error {
+  filter: drop-shadow(0 0 7px rgba(244, 63, 94, 0.55));
+}
+
+.tp-robot-state-error .tp-robot-head,
+.tp-robot-state-error .tp-robot-float,
+.tp-robot-state-error .tp-robot-arm-wave {
+  animation: none;
+}
+
+.tp-robot-state-error .tp-robot-expr-happy {
+  animation: none;
+  opacity: 0;
+}
+
+.tp-robot-state-error .tp-robot-expr-normal {
+  animation: none;
+  opacity: 1;
+}
+
+@keyframes tpWaveRing {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.65;
+  }
+  100% {
+    transform: scale(1.42);
+    opacity: 0;
+  }
+}
+
+@keyframes tpThinkDot {
+  0%, 80%, 100% {
+    transform: translateY(0);
+    opacity: 0.45;
+  }
+  40% {
+    transform: translateY(-4px);
+    opacity: 1;
+  }
+}
+
+.tp-wave-ring-speak {
+  animation: tpWaveRing 1.5s cubic-bezier(0.22, 0.61, 0.36, 1) infinite;
+  will-change: transform, opacity;
+}
+
+.tp-wave-ring-speak-delay {
+  animation: tpWaveRing 1.5s cubic-bezier(0.22, 0.61, 0.36, 1) 0.55s infinite;
+  will-change: transform, opacity;
+}
+
+.tp-wave-ring-listen {
+  animation: tpWaveRing 1.35s ease-out infinite;
+  will-change: transform, opacity;
+}
+
+.tp-wave-ring-listen-delay {
+  animation: tpWaveRing 1.35s ease-out 0.45s infinite;
+  will-change: transform, opacity;
+}
+
+.tp-think-dot {
+  animation: tpThinkDot 1.1s ease-in-out infinite;
+}
+
+.tp-think-dot-2 {
+  animation-delay: 0.16s;
+}
+
+.tp-think-dot-3 {
+  animation-delay: 0.32s;
+}
+
+.tp-boundary-pulse {
+  transform: scale(1.045);
+  transition: transform 90ms ease-out;
+}
+
+.tp-robot-btn {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.tp-hold-ring-progress {
+  stroke-dasharray: 251.33;
+  stroke-dashoffset: 251.33;
+  animation: tpRobotHoldRing 1000ms linear forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tp-robot-state-listening,
+  .tp-robot-state-thinking .tp-robot-head,
+  .tp-robot-speak-bars rect,
+  .tp-hold-ring-progress,
+  .tp-wave-ring-speak,
+  .tp-wave-ring-speak-delay,
+  .tp-wave-ring-listen,
+  .tp-wave-ring-listen-delay,
+  .tp-think-dot {
+    animation: none;
+  }
+  .tp-boundary-pulse {
+    transform: none;
+  }
+}
+
