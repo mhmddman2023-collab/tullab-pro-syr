@@ -1,16 +1,40 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { BrandMark } from '../components/BrandMark';
+
+const MIN_SPLASH_MS = 1100;
+const MAX_SPLASH_MS = 4720;
+const FADE_OUT_MS = 280;
 
 export function SplashPage() {
   const { navigate, t } = useApp();
   const { isAuthenticated, hasAccountHistory, loading: authLoading } = useAuth();
   const [leaving, setLeaving] = useState(false);
+  const [minDelayDone, setMinDelayDone] = useState(false);
+  const [maxTimeoutHit, setMaxTimeoutHit] = useState(false);
+  const transitionedRef = useRef(false);
+  const navTimerRef = useRef<number | null>(null);
 
   const canShowGuestBtn = !authLoading && !isAuthenticated && !hasAccountHistory;
 
   useEffect(() => {
+    const minTimer = window.setTimeout(() => setMinDelayDone(true), MIN_SPLASH_MS);
+    const maxTimer = window.setTimeout(() => setMaxTimeoutHit(true), MAX_SPLASH_MS);
+    return () => {
+      window.clearTimeout(minTimer);
+      window.clearTimeout(maxTimer);
+      if (navTimerRef.current !== null) {
+        window.clearTimeout(navTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const ready = (minDelayDone && !authLoading) || maxTimeoutHit;
+    if (!ready || transitionedRef.current) return;
+    transitionedRef.current = true;
+
     let seenWelcome = false;
     try {
       seenWelcome = window.localStorage.getItem('tp-seen-welcome') === '1';
@@ -18,21 +42,16 @@ export function SplashPage() {
       seenWelcome = false;
     }
     const skipWelcome = seenWelcome || isAuthenticated || hasAccountHistory;
-    const fadeTimer = window.setTimeout(() => {
-      setLeaving(true);
-    }, 4550);
-    const navTimer = window.setTimeout(() => {
+    setLeaving(true);
+    navTimerRef.current = window.setTimeout(() => {
+      navTimerRef.current = null;
       navigate(skipWelcome ? 'home' : 'welcome', { bypassGate: true });
-    }, 5000);
-    return () => {
-      window.clearTimeout(fadeTimer);
-      window.clearTimeout(navTimer);
-    };
-  }, [navigate, isAuthenticated, hasAccountHistory]);
+    }, FADE_OUT_MS);
+  }, [minDelayDone, maxTimeoutHit, authLoading, isAuthenticated, hasAccountHistory, navigate]);
 
   return (
     <div
-      className={`min-h-[100dvh] tp-splash-wallpaper flex flex-col items-center justify-center p-6 text-white relative overflow-hidden transition-opacity duration-[450ms] ease-out ${
+      className={`min-h-[100dvh] tp-splash-wallpaper flex flex-col items-center justify-center p-6 text-white relative overflow-hidden transition-opacity duration-[280ms] ease-out ${
         leaving ? 'opacity-0' : 'opacity-100'
       }`}
     >
@@ -46,16 +65,6 @@ export function SplashPage() {
         <p className="tp-splash-title-en text-sm sm:text-base font-medium tracking-[0.18em] text-[#E4C981] uppercase">
           {t.brandEn}
         </p>
-        <p className="tp-splash-tagline mt-4 text-sm text-white/80 max-w-xs leading-relaxed">
-          {t.tagline}
-        </p>
-
-        <div className="tp-splash-loader mt-10 flex flex-col items-center gap-3">
-          <div className="w-32 h-1 rounded-full bg-white/15 overflow-hidden">
-            <div className="tp-splash-progress-fill h-full w-full rounded-full bg-[#E4C981]" />
-          </div>
-          <span className="text-xs text-white/70">{t.splashLoading}</span>
-        </div>
       </div>
 
       {canShowGuestBtn && (

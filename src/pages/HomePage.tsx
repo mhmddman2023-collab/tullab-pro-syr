@@ -1,19 +1,15 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  BookOpen,
-  Briefcase,
-  Building2,
-  Calendar,
+  AlertCircle,
   Coffee,
   Compass,
-  GraduationCap,
   Heart,
   Hotel,
-  LayoutGrid,
   MapPin,
   Newspaper,
-  PenTool,
+  RefreshCw,
   Search,
+  Store,
   Tag,
   Utensils,
   X,
@@ -21,75 +17,211 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
+import { supabase } from '../lib/supabase';
 import {
+  clearNewsCache,
+  clearOffersCache,
   fetchApprovedOffers,
   fetchPublishedNews,
   toggleFavoriteOffer,
 } from '../services/dataService';
-import { isValidSafeUrl, toUserFriendlyError } from '../lib/errors';
+import { isValidSafeUrl, resolveBusinessMapsUrl, toUserFriendlyError } from '../lib/errors';
 import { AiRobotIcon } from '../components/AiRobotIcon';
-import type { NewsItem, Offer, OfferCategory } from '../types';
+import { ListingDetailsView } from '../components/directory/ListingDetailsView';
+import {
+  ImageGallerySlider,
+  collectOfferImages,
+} from '../components/common/ImageGallerySlider';
+import type { NewsItem, Offer } from '../types';
 
-type HomeCategoryId = OfferCategory | 'all' | 'universities';
+type HomeCategoryId = 'stores' | 'restaurants' | 'cafes' | 'hotels';
 
 export function HomePage() {
-  const { t, lang, navigate, openOffers, requireMember, showToast } = useApp();
+  const { t, lang, navigate, openOffers, openDirectory, requireMember, showToast } = useApp();
   const { user, favoriteOfferIds, setFavoriteOfferIds } = useAuth();
 
   const [featuredOffers, setFeaturedOffers] = useState<Offer[]>([]);
   const [latestNews, setLatestNews] = useState<NewsItem[]>([]);
   const [loading, setLoading] = useState(true);
-  const [selectedCategory, setSelectedCategory] = useState<HomeCategoryId>('all');
+  const [offersError, setOffersError] = useState<string | null>(null);
+  const [newsError, setNewsError] = useState<string | null>(null);
   const [activeNews, setActiveNews] = useState<NewsItem | null>(null);
   const [selectedOffer, setSelectedOffer] = useState<Offer | null>(null);
+  const [activeNewsIndex, setActiveNewsIndex] = useState(0);
+  const [newsPaused, setNewsPaused] = useState(false);
+  const newsTouchStartXRef = useRef<number | null>(null);
+  const newsTouchStartYRef = useRef<number | null>(null);
+  const newsDidSwipeRef = useRef(false);
+  const mountedRef = useRef(true);
 
   const ArrowIcon = ArrowLeft;
 
   useEffect(() => {
-    let active = true;
-    Promise.all([
-      fetchApprovedOffers({ featuredOnly: true }),
-      fetchPublishedNews('all', 6),
-    ])
-      .then(([offers, news]) => {
-        if (!active) return;
-        setFeaturedOffers(offers);
-        setLatestNews(news);
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+    mountedRef.current = true;
     return () => {
-      active = false;
+      mountedRef.current = false;
     };
   }, []);
 
-  // Exact required category order:
-  // 1. All  2. Restaurants  3. Cafés  4. Bookstores
-  // 5. Stationery  6. Educational Institutes  7. Student Services  8. Universities
+  const homeRequestIdRef = useRef(0);
+  const featuredOffersCountRef = useRef(0);
+  const latestNewsCountRef = useRef(0);
+
+  useEffect(() => {
+    featuredOffersCountRef.current = featuredOffers.length;
+  }, [featuredOffers.length]);
+
+  useEffect(() => {
+    latestNewsCountRef.current = latestNews.length;
+  }, [latestNews.length]);
+
+  const loadHomeData = useCallback(async (opts?: { forceRefresh?: boolean; silent?: boolean }) => {
+    const requestId = ++homeRequestIdRef.current;
+    if (!opts?.silent) {
+      setLoading(true);
+    }
+    const [offersResult, newsResult] = await Promise.allSettled([
+      fetchApprovedOffers({
+        featuredOnly: true,
+        throwOnError: true,
+        forceRefresh: opts?.forceRefresh,
+        preserveOnEmpty: Boolean(opts?.silent && featuredOffersCountRef.current > 0),
+      }),
+      fetchPublishedNews('all', 6, { throwOnError: true }),
+    ]);
+
+    if (!mountedRef.current || requestId !== homeRequestIdRef.current) return;
+    if (offersResult.status === 'fulfilled') {
+      if (opts?.silent && offersResult.value.length === 0 && featuredOffersCountRef.current > 0) {
+        console.warn('[home] silent refresh returned empty featured offers; preserving previous data');
+        setOffersError(toUserFriendlyError(new Error('EMPTY_REFRESH_RESULT'), lang));
+      } else {
+        setFeaturedOffers(offersResult.value);
+        setOffersError(null);
+      }
+    } else {
+      console.error('[home] featured offers failed:', offersResult.reason);
+      setOffersError(toUserFriendlyError(offersResult.reason, lang));
+    }
+    if (newsResult.status === 'fulfilled') {
+      if (opts?.silent && newsResult.value.length === 0 && latestNewsCountRef.current > 0) {
+        console.warn('[home] silent refresh returned empty news; preserving previous data');
+        setNewsError(toUserFriendlyError(new Error('EMPTY_REFRESH_RESULT'), lang));
+      } else {
+        setLatestNews(newsResult.value);
+        setNewsError(null);
+      }
+    } else {
+      console.error('[home] latest news failed:', newsResult.reason);
+      setNewsError(toUserFriendlyError(newsResult.reason, lang));
+    }
+    if (!opts?.silent) {
+      setLoading(false);
+    }
+  }, [lang]);
+
+  useEffect(() => {
+    void loadHomeData();
+  }, [loadHomeData]);
+
+  useEffect(() => {
+    const client = supabase;
+    if (!client) return;
+
+    let debounceTimer: number | null = null;
+    const handleChange = () => {
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = null;
+        clearOffersCache();
+        clearNewsCache();
+        void loadHomeData({ forceRefresh: true, silent: true });
+      }, 250);
+    };
+
+    const channel = client
+      .channel('home-content-live')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'offers' }, handleChange)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'news' }, handleChange)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'businesses' }, handleChange)
+      .subscribe();
+
+    return () => {
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      void client.removeChannel(channel);
+    };
+  }, [loadHomeData]);
+
+  useEffect(() => {
+    if (!activeNews && !selectedOffer) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (selectedOffer) setSelectedOffer(null);
+        else if (activeNews) setActiveNews(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeNews, selectedOffer]);
+
+  useEffect(() => {
+    if (latestNews.length > 0 && activeNewsIndex >= latestNews.length) {
+      setActiveNewsIndex(0);
+    }
+  }, [latestNews.length, activeNewsIndex]);
+
+  useEffect(() => {
+    if (latestNews.length <= 1 || newsPaused || activeNews || selectedOffer) return;
+    const timer = window.setInterval(() => {
+      setActiveNewsIndex((prev) => (prev + 1) % latestNews.length);
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [latestNews.length, newsPaused, activeNews, selectedOffer]);
+
+  const handleNewsPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    setNewsPaused(true);
+    if (latestNews.length <= 1) return;
+    newsTouchStartXRef.current = e.clientX;
+    newsTouchStartYRef.current = e.clientY;
+    newsDidSwipeRef.current = false;
+  };
+
+  const handleNewsPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (
+      latestNews.length > 1 &&
+      newsTouchStartXRef.current !== null &&
+      newsTouchStartYRef.current !== null
+    ) {
+      const dx = e.clientX - newsTouchStartXRef.current;
+      const dy = e.clientY - newsTouchStartYRef.current;
+      if (Math.abs(dx) >= 36 && Math.abs(dx) > Math.abs(dy)) {
+        newsDidSwipeRef.current = true;
+        if (dx < 0) {
+          setActiveNewsIndex((prev) => (prev + 1) % latestNews.length);
+        } else {
+          setActiveNewsIndex((prev) => (prev - 1 + latestNews.length) % latestNews.length);
+        }
+      }
+    }
+    newsTouchStartXRef.current = null;
+    newsTouchStartYRef.current = null;
+    setNewsPaused(false);
+  };
+
+  // Home categories in exact requested order: Stores, Restaurants, Cafés, Hotels
   const categories: Array<{
     id: HomeCategoryId;
     label: string;
     icon: React.ComponentType<{ className?: string }>;
   }> = [
-    { id: 'all', label: t.offers.allCategories, icon: LayoutGrid },
+    { id: 'stores', label: t.directory.categories.stores, icon: Store },
     { id: 'restaurants', label: t.offers.categories.restaurants, icon: Utensils },
     { id: 'cafes', label: t.offers.categories.cafes, icon: Coffee },
-    { id: 'bookstores', label: t.offers.categories.bookstores, icon: BookOpen },
-    { id: 'stationery', label: t.offers.categories.stationery, icon: PenTool },
-    { id: 'institutes', label: t.offers.categories.institutes, icon: Building2 },
-    { id: 'services', label: t.offers.categories.services, icon: Briefcase },
     { id: 'hotels', label: t.offers.categories.hotels, icon: Hotel },
-    { id: 'universities', label: t.offers.universitiesCategory, icon: GraduationCap },
   ];
 
   const handleCategoryClick = (id: HomeCategoryId) => {
-    setSelectedCategory(id);
-    if (id === 'universities') {
-      navigate('universities');
-    } else {
-      openOffers({ category: id, fromHomeCategory: true });
-    }
+    openDirectory({ category: id });
   };
 
   const handleToggleFavorite = async (e: React.MouseEvent, offerId: string) => {
@@ -125,48 +257,146 @@ export function HomePage() {
           </button>
         </div>
 
+        {newsError && latestNews.length > 0 && (
+          <div className="rounded-2xl bg-[#FDF2F4] dark:bg-[#3A1622] border border-[#F5CBD4] dark:border-[#5C2333] p-3.5 flex items-center justify-between gap-3 text-xs text-[#9F1239] dark:text-[#FDA4AF]">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{newsError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadHomeData({ forceRefresh: true })}
+              className="font-bold underline shrink-0 cursor-pointer"
+            >
+              {t.common.retry}
+            </button>
+          </div>
+        )}
+
         {loading ? (
           <div className="h-44 rounded-3xl bg-white dark:bg-[#191327] border border-[#E7E2F1] dark:border-[#2C2244] animate-pulse" />
         ) : latestNews.length > 0 ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {latestNews.slice(0, 3).map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveNews(item)}
-                className="text-start rounded-3xl overflow-hidden bg-white dark:bg-[#191327] border border-[#E7E2F1] dark:border-[#2C2244] hover:border-[#4F2987]/50 transition-all hover:-translate-y-0.5 cursor-pointer flex flex-col shadow-sm"
+          <div
+            className="rounded-3xl overflow-hidden tp-glass-card hover:border-[#4F2987]/50 transition-colors select-none touch-pan-y"
+            onMouseEnter={() => setNewsPaused(true)}
+            onMouseLeave={() => setNewsPaused(false)}
+            onFocus={() => setNewsPaused(true)}
+            onBlur={() => setNewsPaused(false)}
+            onPointerDown={handleNewsPointerDown}
+            onPointerUp={handleNewsPointerUp}
+            onPointerCancel={() => {
+              newsTouchStartXRef.current = null;
+              newsTouchStartYRef.current = null;
+              setNewsPaused(false);
+            }}
+          >
+            <div className="overflow-hidden">
+              <div
+                dir="ltr"
+                className="flex w-full transition-transform duration-500 ease-out"
+                style={{ transform: `translate3d(-${activeNewsIndex * 100}%, 0, 0)` }}
               >
-                <div className="h-36 w-full tp-hero-wallpaper relative flex items-end p-4">
-                  {item.cover_image_url && isValidSafeUrl(item.cover_image_url) && (
-                    <img
-                      src={item.cover_image_url}
-                      alt={lang === 'ar' ? item.title_ar : item.title_en || item.title_ar}
-                      referrerPolicy="no-referrer"
-                      className="absolute inset-0 w-full h-full object-cover"
+                {latestNews.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      if (newsDidSwipeRef.current) {
+                        newsDidSwipeRef.current = false;
+                        return;
+                      }
+                      setActiveNews(item);
+                    }}
+                    className="w-full shrink-0 text-start cursor-pointer flex flex-col"
+                  >
+                    <div className="h-36 sm:h-40 w-full tp-hero-wallpaper relative flex items-end p-4">
+                      {item.cover_image_url && isValidSafeUrl(item.cover_image_url) && (
+                        <img
+                          src={item.cover_image_url}
+                          alt={lang === 'ar' ? item.title_ar : item.title_en || item.title_ar}
+                          loading="lazy"
+                          decoding="async"
+                          draggable={false}
+                          referrerPolicy="no-referrer"
+                          className="absolute inset-0 w-full h-full object-cover"
+                        />
+                      )}
+                      <div className="absolute inset-0 bg-gradient-to-t from-[#1A0E30]/90 via-[#1A0E30]/35 to-transparent" />
+                      <h2 className="relative text-sm sm:text-base font-bold text-white line-clamp-2 leading-snug">
+                        {lang === 'ar' ? item.title_ar : item.title_en || item.title_ar}
+                      </h2>
+                    </div>
+                    <div className="p-4 flex-1 flex flex-col justify-between gap-2">
+                      <p className="text-xs text-[#5C5172] dark:text-[#BCB2D0] line-clamp-2 leading-relaxed">
+                        {lang === 'ar'
+                          ? item.summary_ar || item.content_ar
+                          : item.summary_en || item.content_en || item.summary_ar || item.content_ar}
+                      </p>
+                      <div className="text-[11px] text-[#6D6282] dark:text-[#A497BC]">
+                        {t.news.categories[item.category]}
+                        {item.published_at
+                          ? ` · ${new Date(item.published_at).toLocaleDateString(
+                              lang === 'ar' ? 'ar-SY' : 'en-US'
+                            )}`
+                          : ''}
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {latestNews.length > 1 && (
+              <div
+                aria-label="Latest news pagination"
+                className="flex items-center justify-center gap-1.5 pb-3 pt-0.5"
+              >
+                {latestNews.map((item, idx) => {
+                  const isActive = idx === activeNewsIndex;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      aria-label={`${idx + 1} / ${latestNews.length}`}
+                      aria-current={isActive ? 'true' : undefined}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setActiveNewsIndex(idx);
+                      }}
+                      className={`rounded-full transition-all cursor-pointer ${
+                        isActive
+                          ? 'w-4 h-1.5 bg-[#4F2987] dark:bg-[#E4C981]'
+                          : 'w-1.5 h-1.5 bg-[#CFC5E2] dark:bg-[#463666] hover:bg-[#4F2987]/60'
+                      }`}
                     />
-                  )}
-                  <div className="absolute inset-0 bg-gradient-to-t from-[#1A0E30]/90 via-[#1A0E30]/35 to-transparent" />
-                  <h2 className="relative text-sm font-bold text-white line-clamp-2 leading-snug">
-                    {lang === 'ar' ? item.title_ar : item.title_en || item.title_ar}
-                  </h2>
-                </div>
-                <div className="p-4 flex-1 flex flex-col justify-between gap-2">
-                  <p className="text-xs text-[#5C5172] dark:text-[#BCB2D0] line-clamp-2 leading-relaxed">
-                    {lang === 'ar'
-                      ? item.summary_ar || item.content_ar
-                      : item.summary_en || item.summary_ar || item.content_ar}
-                  </p>
-                  <div className="text-[11px] text-[#6D6282] dark:text-[#A497BC]">
-                    {t.news.categories[item.category]}
-                    {item.published_at
-                      ? ` · ${new Date(item.published_at).toLocaleDateString(
-                          lang === 'ar' ? 'ar-SY' : 'en-US'
-                        )}`
-                      : ''}
-                  </div>
-                </div>
-              </button>
-            ))}
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : newsError && latestNews.length === 0 ? (
+          <div className="bg-white dark:bg-[#191327] rounded-3xl p-6 border border-[#F5CBD4] dark:border-[#5C2333] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shadow-sm">
+            <div className="flex items-start gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-[#FDF2F4] dark:bg-[#3A1622] text-[#B91C47] dark:text-[#FDA4AF] flex items-center justify-center shrink-0">
+                <AlertCircle className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-sm font-bold text-[#1A1328] dark:text-[#F4EFFB]">
+                  {lang === 'ar' ? 'تعذر تحميل آخر الأخبار' : 'Unable to load latest news'}
+                </h2>
+                <p className="text-xs text-[#5C5172] dark:text-[#B8AECB] mt-0.5">
+                  {newsError}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadHomeData({ forceRefresh: true })}
+              className="min-h-[40px] px-4 rounded-xl bg-[#4F2987] hover:bg-[#3D1F69] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>{t.common.retry}</span>
+            </button>
           </div>
         ) : (
           <div className="rounded-3xl tp-hero-wallpaper text-white p-6 sm:p-7 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shadow-md">
@@ -249,7 +479,7 @@ export function HomePage() {
         </button>
       </section>
 
-      {/* C. OFFER CATEGORIES (Horizontally scrollable in exact specified order) */}
+      {/* C. HOME CATEGORIES (Only Restaurants, Cafés, and Hotels) */}
       <section className="space-y-3">
         <div className="flex items-center justify-between">
           <h2 className="text-base sm:text-lg font-extrabold text-[#1A1328] dark:text-[#F4EFFB]">
@@ -257,35 +487,22 @@ export function HomePage() {
           </h2>
         </div>
 
-        <div className="flex items-stretch gap-2.5 sm:gap-3 overflow-x-auto no-scrollbar pb-1 -mx-4 px-4 sm:mx-0 sm:px-0">
-          {categories.map(({ id, label, icon: Icon }) => {
-            const active = selectedCategory === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                onClick={() => handleCategoryClick(id)}
-                className={`min-w-[92px] sm:min-w-[106px] px-3 py-3 rounded-2xl border flex flex-col items-center justify-center gap-2 shrink-0 transition-all cursor-pointer active:scale-95 ${
-                  active
-                    ? 'bg-gradient-to-b from-[#4F2987] to-[#341A5E] text-white border-[#4F2987] shadow-[0_6px_16px_rgba(79,41,135,0.22)]'
-                    : 'bg-white dark:bg-[#191327] text-[#352B49] dark:text-[#DFD8EB] border-[#E7E2F1] dark:border-[#2C2244] hover:border-[#4F2987]/60'
-                }`}
-              >
-                <div
-                  className={`w-10 h-10 rounded-xl flex items-center justify-center ${
-                    active
-                      ? 'bg-white/15 text-[#F0DA98]'
-                      : 'bg-[#F3EEFB] dark:bg-[#271D3D] text-[#4F2987] dark:text-[#E4C981]'
-                  }`}
-                >
-                  <Icon className="w-5 h-5" />
-                </div>
-                <span className="text-[11px] font-bold whitespace-nowrap leading-tight">
-                  {label}
-                </span>
-              </button>
-            );
-          })}
+        <div className="grid grid-cols-2 min-[340px]:grid-cols-4 gap-2 sm:gap-2.5 lg:gap-3.5">
+          {categories.map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => handleCategoryClick(id)}
+              className="group relative px-2 py-2.5 sm:px-3 sm:py-3 rounded-2xl bg-white/95 dark:bg-[#191327]/92 border border-[#E2D9F0] dark:border-[#342750] shadow-[0_6px_18px_rgba(46,23,80,0.08),inset_0_1px_0_rgba(255,255,255,0.85)] dark:shadow-[0_8px_20px_rgba(0,0,0,0.34),inset_0_1px_0_rgba(255,255,255,0.06)] hover:border-[#4F2987]/70 dark:hover:border-[#D4B46A]/60 hover:-translate-y-0.5 active:scale-[0.97] transition-all flex flex-col items-center justify-center gap-1.5 cursor-pointer min-w-0 backdrop-blur-md"
+            >
+              <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center bg-gradient-to-br from-[#5B2EA6] to-[#341A5E] text-[#F0DA98] shadow-[0_4px_12px_rgba(79,41,135,0.28)] group-hover:from-[#6A3BB5] group-hover:to-[#3D1F69] transition-colors shrink-0">
+                <Icon className="w-[18px] h-[18px] sm:w-5 sm:h-5" />
+              </div>
+              <span className="text-[11px] sm:text-xs font-extrabold text-[#24163B] dark:text-[#F4EFFB] leading-tight text-center max-w-full truncate px-0.5">
+                {label}
+              </span>
+            </button>
+          ))}
         </div>
       </section>
 
@@ -304,6 +521,25 @@ export function HomePage() {
           </button>
         </div>
 
+        {offersError && featuredOffers.length > 0 && (
+          <div className="rounded-2xl bg-[#FDF2F4] dark:bg-[#3A1622] border border-[#F5CBD4] dark:border-[#5C2333] p-3.5 flex items-center justify-between gap-3 text-xs text-[#9F1239] dark:text-[#FDA4AF]">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{offersError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                clearOffersCache();
+                void loadHomeData({ forceRefresh: true });
+              }}
+              className="font-bold underline shrink-0 cursor-pointer"
+            >
+              {t.common.retry}
+            </button>
+          </div>
+        )}
+
         {loading ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {[1, 2, 3].map((i) => (
@@ -317,12 +553,10 @@ export function HomePage() {
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {featuredOffers.map((offer) => {
               const isFav = favoriteOfferIds.includes(offer.id);
-              const imgSrc =
-                (offer.image_url && isValidSafeUrl(offer.image_url) && offer.image_url) ||
-                (offer.business?.logo_url &&
-                  isValidSafeUrl(offer.business.logo_url) &&
-                  offer.business.logo_url) ||
-                null;
+              const offerImages = collectOfferImages(offer);
+              const rawBiz = Array.isArray(offer.business) ? offer.business[0] : offer.business;
+              const safeMaps =
+                resolveBusinessMapsUrl(rawBiz) || resolveBusinessMapsUrl(offer);
               return (
                 <div
                   key={offer.id}
@@ -330,24 +564,21 @@ export function HomePage() {
                   role="button"
                   tabIndex={0}
                   onKeyDown={(e) => e.key === 'Enter' && setSelectedOffer(offer)}
-                  className="text-start bg-white dark:bg-[#191327] rounded-3xl overflow-hidden border border-[#E7E2F1] dark:border-[#2C2244] hover:border-[#4F2987]/50 transition-all hover:-translate-y-0.5 cursor-pointer flex flex-col shadow-sm"
+                  className="text-start tp-glass-card rounded-3xl overflow-hidden hover:border-[#4F2987]/50 transition-all hover:-translate-y-0.5 cursor-pointer flex flex-col"
                 >
-                  <div className="h-36 bg-[#EFE9F9] dark:bg-[#241A38] relative flex items-center justify-center">
-                    {imgSrc ? (
-                      <img
-                        src={imgSrc}
-                        alt={lang === 'ar' ? offer.title_ar : offer.title_en || offer.title_ar}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
+                  <ImageGallerySlider
+                    images={offerImages}
+                    alt={lang === 'ar' ? offer.title_ar : offer.title_en || offer.title_ar}
+                    className="h-36 w-full bg-[#EFE9F9] dark:bg-[#241A38] flex items-center justify-center"
+                    fallback={
                       <Tag className="w-9 h-9 text-[#4F2987]/40 dark:text-[#E4C981]/40" />
-                    )}
+                    }
+                  >
                     <button
                       type="button"
                       onClick={(e) => handleToggleFavorite(e, offer.id)}
                       aria-label={isFav ? t.offers.removeFromFavorites : t.offers.saveToFavorites}
-                      className={`absolute top-3 end-3 w-9 h-9 rounded-full flex items-center justify-center shadow backdrop-blur-sm transition-colors cursor-pointer ${
+                      className={`absolute top-3 end-3 z-10 w-9 h-9 rounded-full flex items-center justify-center shadow backdrop-blur-sm transition-colors cursor-pointer ${
                         isFav
                           ? 'bg-[#FDF2F4] text-[#B91C47]'
                           : 'bg-white/90 text-[#4E4364] hover:text-[#4F2987]'
@@ -355,11 +586,15 @@ export function HomePage() {
                     >
                       <Heart className={`w-4 h-4 ${isFav ? 'fill-current' : ''}`} />
                     </button>
-                  </div>
-                  <div className="p-4 flex-1 flex flex-col justify-between gap-2">
+                  </ImageGallerySlider>
+                  <div className="p-4 flex-1 flex flex-col justify-between gap-2.5">
                     <div className="space-y-1">
                       <div className="text-xs text-[#6D6282] dark:text-[#ACA0C3]">
-                        {offer.business?.name_ar || t.offers.categories[offer.category]} ·{' '}
+                        {(lang === 'ar'
+                          ? rawBiz?.name_ar
+                          : rawBiz?.name_en || rawBiz?.name_ar) ||
+                          t.offers.categories[offer.category]}{' '}
+                        ·{' '}
                         <span className="font-bold text-[#4F2987] dark:text-[#E4C981]">
                           {offer.discount_label}
                         </span>
@@ -368,18 +603,63 @@ export function HomePage() {
                         {lang === 'ar' ? offer.title_ar : offer.title_en || offer.title_ar}
                       </h3>
                     </div>
-                    {offer.governorate && (
-                      <div className="text-[11px] text-[#6D6282] dark:text-[#ACA0C3] inline-flex items-center gap-1 pt-2 border-t border-[#F0ECF7] dark:border-[#281F3D]">
-                        <MapPin className="w-3.5 h-3.5 text-[#4F2987] dark:text-[#E4C981]" />
-                        <span>
-                          {lang === 'ar' ? offer.governorate.name_ar : offer.governorate.name_en}
-                        </span>
+                    {(offer.governorate || safeMaps) && (
+                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#F0ECF7] dark:border-[#281F3D]">
+                        {offer.governorate ? (
+                          <div className="text-[11px] text-[#6D6282] dark:text-[#ACA0C3] inline-flex items-center gap-1 min-w-0">
+                            <MapPin className="w-3.5 h-3.5 shrink-0 text-[#4F2987] dark:text-[#E4C981]" />
+                            <span className="truncate">
+                              {lang === 'ar' ? offer.governorate.name_ar : offer.governorate.name_en}
+                            </span>
+                          </div>
+                        ) : (
+                          <span />
+                        )}
+                        {safeMaps && (
+                          <a
+                            href={safeMaps}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={(e) => e.stopPropagation()}
+                            className="shrink-0 min-h-[32px] px-3 rounded-xl bg-[#4F2987] hover:bg-[#3D1F69] text-white text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors"
+                          >
+                            <MapPin className="w-3 h-3 shrink-0" />
+                            <span>{t.directory.openMap}</span>
+                          </a>
+                        )}
                       </div>
                     )}
                   </div>
                 </div>
               );
             })}
+          </div>
+        ) : offersError && featuredOffers.length === 0 ? (
+          <div className="bg-white dark:bg-[#191327] rounded-3xl p-6 border border-[#F5CBD4] dark:border-[#5C2333] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shadow-sm">
+            <div className="flex items-start gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-[#FDF2F4] dark:bg-[#3A1622] text-[#B91C47] dark:text-[#FDA4AF] flex items-center justify-center shrink-0">
+                <AlertCircle className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-[#1A1328] dark:text-[#F4EFFB]">
+                  {lang === 'ar' ? 'تعذر تحميل العروض المميزة' : 'Unable to load featured offers'}
+                </h3>
+                <p className="text-xs text-[#5C5172] dark:text-[#B8AECB] mt-0.5">
+                  {offersError}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                clearOffersCache();
+                void loadHomeData({ forceRefresh: true });
+              }}
+              className="min-h-[40px] px-4 rounded-xl bg-[#4F2987] hover:bg-[#3D1F69] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>{t.common.retry}</span>
+            </button>
           </div>
         ) : (
           <div className="bg-white dark:bg-[#191327] rounded-3xl p-6 border border-[#E7E2F1] dark:border-[#2C2244] shadow-sm">
@@ -435,6 +715,8 @@ export function HomePage() {
       {/* News Article Details Modal */}
       {activeNews && (
         <div
+          role="dialog"
+          aria-modal="true"
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#140B24]/60 backdrop-blur-sm p-0 sm:p-4"
           onClick={() => setActiveNews(null)}
         >
@@ -470,7 +752,7 @@ export function HomePage() {
             {activeNews.cover_image_url && isValidSafeUrl(activeNews.cover_image_url) && (
               <img
                 src={activeNews.cover_image_url}
-                alt={activeNews.title_ar}
+                alt={lang === 'ar' ? activeNews.title_ar : activeNews.title_en || activeNews.title_ar}
                 referrerPolicy="no-referrer"
                 className="w-full h-48 object-cover rounded-2xl"
               />
@@ -484,108 +766,33 @@ export function HomePage() {
         </div>
       )}
 
-      {/* Featured Offer Details Modal */}
+      {/* Featured Offer Details Page */}
       {selectedOffer && (
-        <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#140B24]/60 backdrop-blur-sm p-0 sm:p-4"
-          onClick={() => setSelectedOffer(null)}
-        >
-          <div
-            className="w-full sm:max-w-lg max-h-[88vh] overflow-y-auto bg-white dark:bg-[#191327] rounded-t-3xl sm:rounded-3xl border border-[#E7E2F1] dark:border-[#2C2244] animate-sheet-up"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="h-44 bg-[#EFE9F9] dark:bg-[#241A38] relative flex items-center justify-center">
-              {selectedOffer.image_url && isValidSafeUrl(selectedOffer.image_url) ? (
-                <img
-                  src={selectedOffer.image_url}
-                  alt={selectedOffer.title_ar}
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                <Tag className="w-12 h-12 text-[#4F2987]/40 dark:text-[#E4C981]/40" />
-              )}
-              <button
-                type="button"
-                onClick={() => setSelectedOffer(null)}
-                aria-label={t.common.close}
-                className="absolute top-3 end-3 w-10 h-10 rounded-full bg-white/90 text-[#1A1328] flex items-center justify-center shadow cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <div className="p-6 space-y-4">
-              <div className="space-y-1">
-                <div className="text-xs font-semibold text-[#4F2987] dark:text-[#E4C981]">
-                  {selectedOffer.business?.name_ar || t.offers.categories[selectedOffer.category]} ·{' '}
-                  {selectedOffer.discount_label}
-                </div>
-                <h2 className="text-xl font-extrabold text-[#1A1328] dark:text-[#F4EFFB]">
-                  {lang === 'ar'
-                    ? selectedOffer.title_ar
-                    : selectedOffer.title_en || selectedOffer.title_ar}
-                </h2>
-              </div>
-              <p className="text-sm text-[#4E4364] dark:text-[#C5BCD9] leading-relaxed">
-                {lang === 'ar'
-                  ? selectedOffer.description_ar
-                  : selectedOffer.description_en || selectedOffer.description_ar}
-              </p>
-              <div className="space-y-2.5 pt-2 border-t border-[#EFEAF6] dark:border-[#2A2040] text-sm">
-                <div>
-                  <div className="text-xs font-bold text-[#1A1328] dark:text-[#F4EFFB]">
-                    {t.offers.howToRedeem}
-                  </div>
-                  <p className="text-xs text-[#5C5172] dark:text-[#B8AECB] mt-0.5 leading-relaxed">
-                    {lang === 'ar'
-                      ? selectedOffer.how_to_redeem_ar
-                      : selectedOffer.how_to_redeem_en || selectedOffer.how_to_redeem_ar}
-                  </p>
-                </div>
-                {(selectedOffer.address_ar || selectedOffer.business?.address_ar) && (
-                  <div className="flex items-start gap-2 text-xs text-[#5C5172] dark:text-[#B8AECB]">
-                    <MapPin className="w-4 h-4 shrink-0 text-[#4F2987] dark:text-[#E4C981] mt-0.5" />
-                    <span>{selectedOffer.address_ar || selectedOffer.business?.address_ar}</span>
-                  </div>
-                )}
-                {(selectedOffer.starts_at || selectedOffer.ends_at) && (
-                  <div className="flex items-center gap-2 text-xs text-[#5C5172] dark:text-[#B8AECB]">
-                    <Calendar className="w-4 h-4 shrink-0 text-[#4F2987] dark:text-[#E4C981]" />
-                    <span>
-                      {selectedOffer.starts_at
-                        ? `${t.offers.startsAt}: ${new Date(
-                            selectedOffer.starts_at
-                          ).toLocaleDateString(lang === 'ar' ? 'ar-SY' : 'en-US')}`
-                        : ''}
-                      {selectedOffer.starts_at && selectedOffer.ends_at ? ' · ' : ''}
-                      {selectedOffer.ends_at
-                        ? `${t.offers.endsAt}: ${new Date(
-                            selectedOffer.ends_at
-                          ).toLocaleDateString(lang === 'ar' ? 'ar-SY' : 'en-US')}`
-                        : ''}
-                    </span>
-                  </div>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={(e) => handleToggleFavorite(e, selectedOffer.id)}
-                className="w-full min-h-[48px] rounded-xl bg-[#4F2987] hover:bg-[#3D1F69] text-white font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
-              >
-                <Heart
-                  className={`w-4 h-4 ${
-                    favoriteOfferIds.includes(selectedOffer.id) ? 'fill-current' : ''
-                  }`}
-                />
-                <span>
-                  {favoriteOfferIds.includes(selectedOffer.id)
-                    ? t.offers.removeFromFavorites
-                    : t.offers.saveToFavorites}
-                </span>
-              </button>
-            </div>
-          </div>
-        </div>
+        <ListingDetailsView
+          kind="offer"
+          offer={selectedOffer}
+          isFavorite={favoriteOfferIds.includes(selectedOffer.id)}
+          onToggleFavorite={(offerId) => {
+            requireMember(async () => {
+              if (!user) return;
+              const isFav = favoriteOfferIds.includes(offerId);
+              try {
+                const nowFav = await toggleFavoriteOffer(user.id, offerId, isFav);
+                setFavoriteOfferIds((prev) =>
+                  nowFav
+                    ? Array.from(new Set([...prev, offerId]))
+                    : prev.filter((id) => id !== offerId)
+                );
+              } catch (err) {
+                showToast(toUserFriendlyError(err, lang), 'error');
+              }
+            });
+          }}
+          onOpenBusiness={(businessId, category) =>
+            openDirectory({ category, selectedListingId: businessId })
+          }
+          onClose={() => setSelectedOffer(null)}
+        />
       )}
     </div>
   );

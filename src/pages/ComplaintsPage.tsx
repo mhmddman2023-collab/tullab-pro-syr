@@ -25,6 +25,13 @@ export function ComplaintsPage() {
   const inFlightRef = useRef(false);
 
   useEffect(() => {
+    const categories = t.complaints.categories as readonly string[];
+    if (!categories.includes(category)) {
+      setCategory(categories[0]);
+    }
+  }, [t.complaints.categories, category]);
+
+  useEffect(() => {
     if (profile) {
       setFullName((prev) => prev || profile.full_name || '');
       setGovernorateId((prev) => prev || profile.governorate_id || '');
@@ -34,10 +41,18 @@ export function ComplaintsPage() {
 
   useEffect(() => {
     if (tab !== 'my' || !user) return;
+    let active = true;
     setLoadingList(true);
     fetchMyComplaints(user.id)
-      .then(setMyComplaints)
-      .finally(() => setLoadingList(false));
+      .then((rows) => {
+        if (active) setMyComplaints(rows);
+      })
+      .finally(() => {
+        if (active) setLoadingList(false);
+      });
+    return () => {
+      active = false;
+    };
   }, [tab, user]);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -226,7 +241,33 @@ export function ComplaintsPage() {
                   type="file"
                   accept="image/jpeg,image/png,image/webp,application/pdf"
                   className="hidden"
-                  onChange={(e) => setAttachment(e.target.files?.[0] || null)}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0] || null;
+                    e.target.value = '';
+                    if (!file) {
+                      setAttachment(null);
+                      return;
+                    }
+                    if (!['image/jpeg', 'image/png', 'image/webp', 'application/pdf'].includes(file.type)) {
+                      showToast(
+                        lang === 'ar'
+                          ? 'صيغة المرفق غير مدعومة. استخدم JPG أو PNG أو WEBP أو PDF.'
+                          : 'Unsupported attachment format. Use JPG, PNG, WEBP, or PDF.',
+                        'error'
+                      );
+                      return;
+                    }
+                    if (file.size > 6 * 1024 * 1024) {
+                      showToast(
+                        lang === 'ar'
+                          ? 'حجم المرفق يجب ألا يتجاوز 6 ميغابايت.'
+                          : 'Attachment size must not exceed 6 MB.',
+                        'error'
+                      );
+                      return;
+                    }
+                    setAttachment(file);
+                  }}
                 />
               </label>
             </div>

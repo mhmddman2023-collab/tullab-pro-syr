@@ -10,7 +10,8 @@ import type {
   University,
 } from '../types';
 import { getCopy } from '../i18n/translations';
-import { fetchReferenceData } from '../services/dataService';
+import { clearReferenceDataCache, fetchReferenceData } from '../services/dataService';
+import { supabase } from '../lib/supabase';
 import { hasInitialAuthCallback } from '../lib/authCallback';
 import { SYRIAN_GOVERNORATES, SYRIAN_UNIVERSITIES, DEFAULT_FACULTIES } from '../data/syriaReference';
 import { useAuth } from './AuthContext';
@@ -79,6 +80,9 @@ interface AppContextValue {
   governorates: Governorate[];
   universities: University[];
   faculties: Faculty[];
+  referenceDataError: boolean;
+  referenceDataLoading: boolean;
+  refreshReferenceData: () => Promise<void>;
   selectedQuizId: string | null;
   setSelectedQuizId: (id: string | null) => void;
 }
@@ -104,23 +108,44 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   });
   const [theme, setThemeState] = useState<ThemeMode>(() => {
-    const saved = typeof window !== 'undefined' ? window.localStorage.getItem('tp-theme') : null;
-    return saved === 'dark' ? 'dark' : 'light';
+    if (typeof window === 'undefined') return 'light';
+    try {
+      const saved = window.localStorage.getItem('tp-theme');
+      return saved === 'dark' ? 'dark' : 'light';
+    } catch {
+      return 'light';
+    }
   });
   const [notificationsEnabled, setNotificationsEnabledState] = useState<boolean>(() => {
-    const saved =
-      typeof window !== 'undefined' ? window.localStorage.getItem('tp-notifications-enabled') : null;
-    return saved !== '0';
+    if (typeof window === 'undefined') return true;
+    try {
+      const saved = window.localStorage.getItem('tp-notifications-enabled');
+      return saved !== '0';
+    } catch {
+      return true;
+    }
   });
   const [guestGateOpen, setGuestGateOpen] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [governorates, setGovernorates] = useState<Governorate[]>(SYRIAN_GOVERNORATES);
   const [universities, setUniversities] = useState<University[]>(SYRIAN_UNIVERSITIES);
   const [faculties, setFaculties] = useState<Faculty[]>(DEFAULT_FACULTIES);
+  const [referenceDataError, setReferenceDataError] = useState(false);
+  const [referenceDataLoading, setReferenceDataLoading] = useState(false);
   const [selectedQuizId, setSelectedQuizId] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     document.documentElement.lang = lang;
+    // Keep physical layout fixed so buttons, bottom navigation, and cards never shift or mirror on language switch
+    document.documentElement.dir = 'rtl';
     try {
       window.localStorage.setItem('tp-lang', lang);
     } catch {
@@ -134,31 +159,87 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } else {
       document.documentElement.classList.remove('dark');
     }
-    window.localStorage.setItem('tp-theme', theme);
+    try {
+      window.localStorage.setItem('tp-theme', theme);
+    } catch {
+      // Ignore storage quota or privacy-mode errors
+    }
   }, [theme]);
 
   const setNotificationsEnabled = useCallback((enabled: boolean) => {
     setNotificationsEnabledState(enabled);
-    window.localStorage.setItem('tp-notifications-enabled', enabled ? '1' : '0');
+    try {
+      window.localStorage.setItem('tp-notifications-enabled', enabled ? '1' : '0');
+    } catch {
+      // Ignore storage quota or privacy-mode errors
+    }
   }, []);
 
   const toastTimerRef = useRef<number | null>(null);
 
+  const refRequestIdRef = useRef(0);
+
+  const loadReferenceData = useCallback(async (opts?: { forceRefresh?: boolean; silent?: boolean }) => {
+    const requestId = ++refRequestIdRef.current;
+    if (!opts?.silent && mountedRef.current) {
+      setReferenceDataLoading(true);
+    }
+    try {
+      const data = await fetchReferenceData({ forceRefresh: opts?.forceRefresh });
+      if (!mountedRef.current || requestId !== refRequestIdRef.current) return;
+      if (!data.hasError) {
+        setGovernorates(data.governorates);
+        setUniversities(data.universities);
+        setFaculties(data.faculties);
+      }
+      setReferenceDataError(Boolean(data.hasError));
+    } finally {
+      if (mountedRef.current && !opts?.silent && requestId === refRequestIdRef.current) {
+        setReferenceDataLoading(false);
+      }
+    }
+  }, []);
+
+  const refreshReferenceData = useCallback(async () => {
+    clearReferenceDataCache();
+    await loadReferenceData({ forceRefresh: true });
+  }, [loadReferenceData]);
+
   useEffect(() => {
-    let active = true;
-    fetchReferenceData().then((data) => {
-      if (!active) return;
-      setGovernorates(data.governorates);
-      setUniversities(data.universities);
-      setFaculties(data.faculties);
-    });
+    void loadReferenceData();
     return () => {
-      active = false;
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
     };
-  }, []);
+  }, [loadReferenceData]);
+
+  useEffect(() => {
+    const client = supabase;
+    if (!client) return;
+
+    let debounceTimer: number | null = null;
+    const handleChange = () => {
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = null;
+        clearReferenceDataCache();
+        void loadReferenceData({ forceRefresh: true, silent: true });
+      }, 250);
+    };
+
+    const channel = client
+      .channel('reference-data-live')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'governorates' }, handleChange)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'universities' }, handleChange)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'faculties' }, handleChange)
+      .subscribe();
+
+    return () => {
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      void client.removeChannel(channel);
+    };
+  }, [loadReferenceData]);
 
   const showToast = useCallback((text: string, tone: 'info' | 'success' | 'error' = 'info') => {
     if (toastTimerRef.current !== null) {
@@ -211,8 +292,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const openDirectory = useCallback((intent?: DirectoryNavIntent) => {
+    const cat = intent?.category;
+    if (cat === 'universities') {
+      setUniversitiesIntent({ searchQuery: intent?.searchQuery });
+      setRoute('universities');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    const dedicatedRouteMap: Partial<Record<DirectoryBusinessCategory, RouteId>> = {
+      stores: 'category-stores',
+      restaurants: 'category-restaurants',
+      cafes: 'category-cafes',
+      hotels: 'category-hotels',
+      stationery: 'category-stationery',
+      bookstores: 'category-bookstores',
+      institutes: 'category-institutes',
+      services: 'category-services',
+    };
+    const targetRoute = cat && cat !== 'all' ? dedicatedRouteMap[cat] : undefined;
     setDirectoryIntent(intent ?? { category: 'all' });
-    setRoute('directory');
+    setRoute(targetRoute ?? 'directory');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
@@ -278,6 +377,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       governorates,
       universities,
       faculties,
+      referenceDataError,
+      referenceDataLoading,
+      refreshReferenceData,
       selectedQuizId,
       setSelectedQuizId,
     }),
@@ -308,6 +410,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       governorates,
       universities,
       faculties,
+      referenceDataError,
+      referenceDataLoading,
+      refreshReferenceData,
       selectedQuizId,
     ]
   );

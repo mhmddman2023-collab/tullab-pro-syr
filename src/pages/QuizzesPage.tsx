@@ -1,5 +1,13 @@
 import { useEffect, useState } from 'react';
-import { Award, CheckCircle2, ClipboardCheck, Loader2, XCircle, ArrowRight } from 'lucide-react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Award,
+  CheckCircle2,
+  ClipboardCheck,
+  Loader2,
+  XCircle,
+} from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import {
@@ -14,7 +22,7 @@ import type { QuizAttemptRecord, QuizQuestionRecord, QuizRecord } from '../types
 export function QuizzesPage() {
   const { t, lang, navigate, selectedQuizId, setSelectedQuizId, showToast } = useApp();
   const { user, refreshProfile } = useAuth();
-  const BackIcon = ArrowRight;
+  const BackIcon = lang === 'ar' ? ArrowRight : ArrowLeft;
 
   const [quizzes, setQuizzes] = useState<QuizRecord[]>([]);
   const [attempts, setAttempts] = useState<QuizAttemptRecord[]>([]);
@@ -37,38 +45,52 @@ export function QuizzesPage() {
     }>;
   } | null>(null);
 
-  const loadData = async () => {
-    if (!user) return;
-    setLoading(true);
-    const [qList, aList] = await Promise.all([
-      fetchMyQuizzes(user.id),
-      fetchMyQuizAttempts(user.id),
-    ]);
-    setQuizzes(qList);
-    setAttempts(aList);
-    setLoading(false);
-
-    if (selectedQuizId) {
-      const target = qList.find((q) => q.id === selectedQuizId);
-      if (target) {
-        startQuiz(target);
-      }
-      setSelectedQuizId(null);
-    }
-  };
-
-  useEffect(() => {
-    loadData();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user]);
-
   const startQuiz = async (quiz: QuizRecord) => {
     setActiveQuiz(quiz);
     setAnswers({});
     setResult(null);
-    const qs = await fetchQuizQuestions(quiz.id);
-    setQuestions(qs);
+    try {
+      const qs = await fetchQuizQuestions(quiz.id);
+      setQuestions(qs);
+    } catch (err) {
+      setQuestions([]);
+      showToast(toUserFriendlyError(err, lang), 'error');
+    }
   };
+
+  useEffect(() => {
+    if (!user) {
+      setQuizzes([]);
+      setAttempts([]);
+      setLoading(false);
+      return;
+    }
+    let active = true;
+    setLoading(true);
+    Promise.all([fetchMyQuizzes(user.id), fetchMyQuizAttempts(user.id)])
+      .then(([qList, aList]) => {
+        if (!active) return;
+        setQuizzes(qList);
+        setAttempts(aList);
+        if (selectedQuizId) {
+          const target = qList.find((q) => q.id === selectedQuizId);
+          if (target) {
+            void startQuiz(target);
+          }
+          setSelectedQuizId(null);
+        }
+      })
+      .catch((err) => {
+        if (active) showToast(toUserFriendlyError(err, lang), 'error');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user]);
 
   const handleSubmit = async () => {
     if (!activeQuiz || submitting) return;

@@ -15,7 +15,7 @@ export function GuestGateSheet() {
       onClick={closeGuestGate}
     >
       <div
-        className="w-full sm:max-w-md bg-white dark:bg-[#191327] rounded-t-3xl sm:rounded-3xl p-6 shadow-2xl border border-[#E7E2F1] dark:border-[#2F2547] animate-sheet-up"
+        className="w-full sm:max-w-md tp-glass-strong rounded-t-3xl sm:rounded-3xl p-6 shadow-2xl animate-sheet-up"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="w-10 h-1.5 rounded-full bg-[#D8D0E8] dark:bg-[#3A2F56] mx-auto mb-4 sm:hidden" />

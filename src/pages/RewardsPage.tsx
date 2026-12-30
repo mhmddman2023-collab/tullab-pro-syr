@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { Award, Check, Copy, Loader2, Share2, Users } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Award, Check, Copy, Loader2, QrCode, Share2, Users } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import {
@@ -7,6 +7,12 @@ import {
   fetchPointsHistory,
   fetchReferrals,
 } from '../services/dataService';
+import {
+  requestStudentQrToken,
+  revokeStudentQrToken,
+  type StudentQrTokenPayload,
+} from '../services/studentQrService';
+import { StudentQrModal } from '../components/rewards/StudentQrModal';
 import { toUserFriendlyError } from '../lib/errors';
 import type { PointsTransaction, ReferralRecord } from '../types';
 
@@ -20,10 +26,42 @@ export function RewardsPage() {
   const [copied, setCopied] = useState(false);
   const [codeInput, setCodeInput] = useState('');
   const [applying, setApplying] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  // Student QR state kept strictly in memory (never stored in localStorage/sessionStorage)
+  const [qrOpen, setQrOpen] = useState(false);
+  const [qrLoading, setQrLoading] = useState(false);
+  const [qrMutating, setQrMutating] = useState<'regenerate' | 'revoke' | null>(null);
+  const [qrRevoked, setQrRevoked] = useState(false);
+  const [qrError, setQrError] = useState('');
+  const [qrTokenData, setQrTokenData] = useState<StudentQrTokenPayload | null>(null);
+  const qrInFlightRef = useRef(false);
 
   useEffect(() => {
-    if (!user) return;
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Clear in-memory QR token immediately when the authenticated user changes or signs out
+  useEffect(() => {
+    setQrOpen(false);
+    setQrTokenData(null);
+    setQrRevoked(false);
+    setQrError('');
+  }, [user?.id]);
+
+  useEffect(() => {
+    if (!user) {
+      setTransactions([]);
+      setReferrals([]);
+      setLoading(false);
+      return;
+    }
     let active = true;
+    setLoading(true);
     Promise.all([fetchPointsHistory(user.id), fetchReferrals(user.id)])
       .then(([txs, refs]) => {
         if (!active) return;
@@ -43,7 +81,13 @@ export function RewardsPage() {
     try {
       await navigator.clipboard.writeText(profile.referral_code);
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopied(false);
+      }, 2000);
     } catch {
       showToast(profile.referral_code, 'info');
     }
@@ -103,6 +147,70 @@ export function RewardsPage() {
     }
   };
 
+  const fetchQrToken = async (action: 'issue' | 'regenerate') => {
+    if (qrInFlightRef.current) return;
+    if (!user) {
+      setQrError(
+        lang === 'ar'
+          ? 'يرجى تسجيل الدخول أولاً لعرض رمز QR الخاص بك.'
+          : 'Please sign in first to view your QR code.'
+      );
+      return;
+    }
+
+    qrInFlightRef.current = true;
+    setQrError('');
+    if (action === 'issue') {
+      setQrLoading(true);
+    } else {
+      setQrMutating('regenerate');
+    }
+
+    try {
+      const payload = await requestStudentQrToken(action, lang);
+      setQrTokenData(payload);
+      setQrRevoked(false);
+      if (action === 'regenerate') {
+        showToast(t.rewards.qrRegeneratedToast, 'success');
+      }
+    } catch (err) {
+      setQrTokenData(null);
+      setQrError(toUserFriendlyError(err, lang));
+    } finally {
+      qrInFlightRef.current = false;
+      setQrLoading(false);
+      setQrMutating(null);
+    }
+  };
+
+  const handleOpenQr = () => {
+    setQrOpen(true);
+    if (qrTokenData && !qrRevoked && !qrError) {
+      const notExpired =
+        !qrTokenData.expiresAt || new Date(qrTokenData.expiresAt).getTime() > Date.now();
+      if (notExpired) return;
+    }
+    void fetchQrToken('issue');
+  };
+
+  const handleRevokeQr = async () => {
+    if (qrInFlightRef.current || !user) return;
+    qrInFlightRef.current = true;
+    setQrError('');
+    setQrMutating('revoke');
+    try {
+      await revokeStudentQrToken(lang);
+      setQrTokenData(null);
+      setQrRevoked(true);
+      showToast(t.rewards.qrRevokedToast, 'info');
+    } catch (err) {
+      setQrError(toUserFriendlyError(err, lang));
+    } finally {
+      qrInFlightRef.current = false;
+      setQrMutating(null);
+    }
+  };
+
   return (
     <div className="space-y-6 animate-fade-up">
       <div>
@@ -113,7 +221,7 @@ export function RewardsPage() {
       </div>
 
       {/* Points & Referral Card */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch">
         <div className="tp-hero-wallpaper rounded-3xl p-6 text-white flex flex-col justify-between gap-6">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-white/80">
@@ -155,6 +263,27 @@ export function RewardsPage() {
               <span>{t.rewards.shareCode}</span>
             </button>
           </div>
+        </div>
+
+        {/* Dedicated Student QR Action Card (next to Referral Code card) */}
+        <div className="bg-white dark:bg-[#191327] rounded-3xl p-6 border border-[#E7E2F1] dark:border-[#2C2244] flex flex-col justify-between gap-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="text-xs font-semibold text-[#6D6282] dark:text-[#ACA0C3]">
+              {t.rewards.qrCardLabel}
+            </div>
+            <div className="w-10 h-10 rounded-xl bg-[#F3EEFB] dark:bg-[#271D3D] text-[#4F2987] dark:text-[#E4C981] flex items-center justify-center shrink-0">
+              <QrCode className="w-5 h-5" />
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleOpenQr}
+            className="w-full min-h-[44px] px-4 rounded-xl bg-[#4F2987] hover:bg-[#3D1F69] text-white text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+          >
+            <QrCode className="w-4 h-4 shrink-0" />
+            <span>{t.rewards.showQrCode}</span>
+          </button>
         </div>
       </div>
 
@@ -260,6 +389,19 @@ export function RewardsPage() {
           )}
         </section>
       </div>
+
+      <StudentQrModal
+        open={qrOpen}
+        loading={qrLoading}
+        mutating={qrMutating}
+        revoked={qrRevoked}
+        errorMsg={qrError}
+        tokenData={qrTokenData}
+        onClose={() => setQrOpen(false)}
+        onRetry={() => void fetchQrToken('issue')}
+        onRegenerate={() => void fetchQrToken('regenerate')}
+        onRevoke={() => void handleRevokeQr()}
+      />
     </div>
   );
 }

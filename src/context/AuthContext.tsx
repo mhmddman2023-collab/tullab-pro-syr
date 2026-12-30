@@ -48,6 +48,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState<boolean>(isBackendConfigured);
   const [pendingVerificationEmail, setPendingVerificationEmail] = useState<string | null>(null);
   const mountedRef = useRef(true);
+  const profileRequestIdRef = useRef(0);
+  const lastLoadedUserIdRef = useRef<string | null>(null);
 
   const markHasAccount = useCallback(() => {
     setHasAccountHistory(true);
@@ -59,6 +61,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const loadProfile = useCallback(async (userId: string) => {
+    const requestId = ++profileRequestIdRef.current;
     if (!supabase) {
       setProfileLoading(false);
       return;
@@ -72,20 +75,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         .eq('id', userId)
         .maybeSingle();
 
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || requestId !== profileRequestIdRef.current) return;
       if (error) {
+        console.error('[auth] profile load failed:', error.message);
         setProfileError(error.message || 'PROFILE_LOAD_FAILED');
       } else if (data) {
+        lastLoadedUserIdRef.current = userId;
         setProfile(data as Profile);
       } else {
+        lastLoadedUserIdRef.current = null;
         setProfile(null);
         setProfileError('PROFILE_NOT_FOUND');
       }
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || requestId !== profileRequestIdRef.current) return;
+      console.error('[auth] profile load threw:', err);
       setProfileError(err instanceof Error ? err.message : 'PROFILE_LOAD_FAILED');
     } finally {
-      if (mountedRef.current) {
+      if (mountedRef.current && requestId === profileRequestIdRef.current) {
         setProfileLoading(false);
       }
     }
@@ -119,21 +126,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setSession(data.session);
       if (data.session?.user?.id) {
         markHasAccount();
-        loadProfile(data.session.user.id).finally(() => {
-          if (mountedRef.current) setLoading(false);
-        });
-      } else {
-        setLoading(false);
+        void loadProfile(data.session.user.id);
       }
+      setLoading(false);
     });
 
-    const { data: sub } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+    const { data: sub } = supabase.auth.onAuthStateChange((event, nextSession) => {
       if (!mountedRef.current) return;
       setSession(nextSession);
       if (nextSession?.user?.id) {
         markHasAccount();
-        loadProfile(nextSession.user.id);
+        // Avoid redundant profile reloads and loading flicker on routine token refreshes
+        if (event === 'TOKEN_REFRESHED' && lastLoadedUserIdRef.current === nextSession.user.id) {
+          return;
+        }
+        void loadProfile(nextSession.user.id);
       } else {
+        profileRequestIdRef.current += 1;
+        lastLoadedUserIdRef.current = null;
         setProfile(null);
         setProfileError(null);
         setProfileLoading(false);

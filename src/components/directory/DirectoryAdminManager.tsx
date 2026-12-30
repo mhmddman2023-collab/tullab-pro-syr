@@ -19,12 +19,13 @@ import {
   deleteDirectoryListing,
   deleteDirectoryMedia,
   fetchOffersForLinking,
+  isDirectoryCategoryEnabledInDb,
   normalizeWhatsappUrl,
   updateDirectoryListing,
   uploadDirectoryMedia,
   type DirectoryListingPayload,
 } from '../../services/dataService';
-import { isValidSafeUrl, toUserFriendlyError } from '../../lib/errors';
+import { isValidSafeUrl, resolveBusinessMapsUrl, toUserFriendlyError } from '../../lib/errors';
 import type {
   DirectoryBusinessCategory,
   DirectoryListing,
@@ -32,15 +33,15 @@ import type {
 } from '../../types';
 
 const BUSINESS_CATEGORIES: DirectoryBusinessCategory[] = [
+  'stores',
   'restaurants',
   'cafes',
+  'hotels',
   'bookstores',
   'stationery',
   'institutes',
   'services',
-  'hotels',
   'universities',
-  'stores',
 ];
 
 const NEW_ENUM_CATEGORIES = new Set<DirectoryBusinessCategory>(['stores']);
@@ -304,7 +305,10 @@ export function DirectoryAdminManager({
       return;
     }
 
-    if (!extendedSchemaReady && NEW_ENUM_CATEGORIES.has(form.category)) {
+    if (
+      NEW_ENUM_CATEGORIES.has(form.category) &&
+      (!extendedSchemaReady || !isDirectoryCategoryEnabledInDb(form.category))
+    ) {
       setFormError(t.directory.schemaMissingNotice);
       return;
     }
@@ -312,7 +316,6 @@ export function DirectoryAdminManager({
     const urlChecks: Array<[string, string]> = [
       [form.logo_url, t.directory.logoLabel],
       [form.cover_image_url, t.directory.coverLabel],
-      [form.maps_url, t.directory.mapsUrl],
       [form.website_url, t.directory.websiteUrl],
       [form.instagram, t.directory.instagramUrl],
       [form.facebook, t.directory.facebookUrl],
@@ -328,6 +331,18 @@ export function DirectoryAdminManager({
         );
         return;
       }
+    }
+
+    const normalizedMapsUrl = form.maps_url.trim()
+      ? resolveBusinessMapsUrl({ maps_url: form.maps_url })
+      : null;
+    if (form.maps_url.trim() && !normalizedMapsUrl) {
+      setFormError(
+        lang === 'ar'
+          ? 'رابط خرائط Google غير صالح. أدخل رابطاً صحيحاً أو إحداثيات صالحة.'
+          : 'The Google Maps URL is invalid. Enter a valid URL or coordinates.'
+      );
+      return;
     }
 
     if (form.whatsapp_url.trim() && !normalizeWhatsappUrl(form.whatsapp_url)) {
@@ -347,14 +362,14 @@ export function DirectoryAdminManager({
       name_en: form.name_en.trim() || null,
       category: form.category,
       governorate_id: form.governorate_id || null,
-      address_ar: form.address_ar.trim() || null,
-      address_en: form.address_en.trim() || null,
+      address_ar: form.address_ar?.trim() || null,
+      address_en: form.address_en?.trim() || null,
       phone: form.phone.trim() || null,
       logo_url: form.logo_url.trim() || null,
       cover_image_url: form.cover_image_url.trim() || null,
       description_ar: form.description_ar.trim() || null,
       description_en: form.description_en.trim() || null,
-      maps_url: form.maps_url.trim() || null,
+      maps_url: normalizedMapsUrl,
       whatsapp_url: form.whatsapp_url.trim() || null,
       website_url: form.website_url.trim() || null,
       social_links: {
@@ -655,11 +670,17 @@ export function DirectoryAdminManager({
                     className={inputCls}
                   >
                     {BUSINESS_CATEGORIES.map((cat) => {
-                      const disabled = !extendedSchemaReady && NEW_ENUM_CATEGORIES.has(cat);
+                      const disabled =
+                        NEW_ENUM_CATEGORIES.has(cat) &&
+                        (!extendedSchemaReady || !isDirectoryCategoryEnabledInDb(cat));
                       return (
                         <option key={cat} value={cat} disabled={disabled}>
                           {t.directory.categories[cat]}
-                          {disabled ? (lang === 'ar' ? ' (يتطلب ترحيل 005)' : ' (requires 005)') : ''}
+                          {disabled
+                            ? lang === 'ar'
+                              ? ' (يتطلب ترحيل 005)'
+                              : ' (requires enum 005)'
+                            : ''}
                         </option>
                       );
                     })}

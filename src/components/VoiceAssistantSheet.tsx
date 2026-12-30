@@ -292,7 +292,12 @@ export function VoiceAssistantSheet({ open, onClose }: VoiceAssistantSheetProps)
     universities,
     faculties,
   } = useApp();
-  const { user, profile } = useAuth();
+  const { session, user, profile, isAuthenticated } = useAuth();
+  const hasValidSession = Boolean(isAuthenticated && session?.user?.id);
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   const [robotState, setRobotState] = useState<RobotState>('idle');
   const [boundaryPulse, setBoundaryPulse] = useState(false);
@@ -338,6 +343,8 @@ export function VoiceAssistantSheet({ open, onClose }: VoiceAssistantSheetProps)
   const startWatchdogRef = useRef<number | null>(null);
   const boundaryTimerRef = useRef<number | null>(null);
   const mutedNoticeTimerRef = useRef<number | null>(null);
+  const speakDelayTimerRef = useRef<number | null>(null);
+  const resumePulseRef = useRef<number | null>(null);
   const speechSessionRef = useRef(0);
   const searchSessionRef = useRef(0);
   const greetedInSessionRef = useRef<string | null>(null);
@@ -347,6 +354,7 @@ export function VoiceAssistantSheet({ open, onClose }: VoiceAssistantSheetProps)
   const pendingSendAtRef = useRef<number | null>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
   const mountedRef = useRef(true);
+  const activeSessionUserIdRef = useRef<string | null>(session?.user?.id ?? null);
 
   const targetLangTag = lang === 'ar' ? 'ar-SA' : 'en-US';
   const quickReplies = getVoiceQuickReplies(lang);
@@ -373,9 +381,17 @@ export function VoiceAssistantSheet({ open, onClose }: VoiceAssistantSheetProps)
       window.clearTimeout(mutedNoticeTimerRef.current);
       mutedNoticeTimerRef.current = null;
     }
+    if (speakDelayTimerRef.current !== null) {
+      window.clearTimeout(speakDelayTimerRef.current);
+      speakDelayTimerRef.current = null;
+    }
+    if (resumePulseRef.current !== null) {
+      window.clearInterval(resumePulseRef.current);
+      resumePulseRef.current = null;
+    }
   }, []);
 
-  const stopSpeech = useCallback(() => {
+  const stopSpeech = useCallback((): boolean => {
     speechSessionRef.current += 1;
     activeUtteranceRef.current = null;
     if (startWatchdogRef.current !== null) {
@@ -386,21 +402,32 @@ export function VoiceAssistantSheet({ open, onClose }: VoiceAssistantSheetProps)
       window.clearTimeout(boundaryTimerRef.current);
       boundaryTimerRef.current = null;
     }
+    if (speakDelayTimerRef.current !== null) {
+      window.clearTimeout(speakDelayTimerRef.current);
+      speakDelayTimerRef.current = null;
+    }
+    if (resumePulseRef.current !== null) {
+      window.clearInterval(resumePulseRef.current);
+      resumePulseRef.current = null;
+    }
     stopSharedAudio();
     if (mountedRef.current) {
       setBoundaryPulse(false);
       setGeneratingAudio(false);
     }
+    let didCancelSynth = false;
     if (hasSpeechSynthesis()) {
       try {
         const synth = window.speechSynthesis;
-        if (synth.speaking || synth.pending) {
+        if (synth.speaking || synth.pending || synth.paused) {
           synth.cancel();
+          didCancelSynth = true;
         }
       } catch {
         // Ignore browser cancel errors
       }
     }
+    return didCancelSynth;
   }, []);
 
   const stopListening = useCallback(() => {
@@ -432,6 +459,25 @@ export function VoiceAssistantSheet({ open, onClose }: VoiceAssistantSheetProps)
     },
     [clearTimers, stopListening, stopSpeech]
   );
+
+  // Immediately terminate speech, listening, and assistant UI if the Supabase Auth session ends or changes
+  useEffect(() => {
+    const currentUserId = session?.user?.id ?? null;
+    const prevUserId = activeSessionUserIdRef.current;
+    activeSessionUserIdRef.current = currentUserId;
+    if (!currentUserId && (prevUserId || open)) {
+      hydratedConvKeyRef.current = null;
+      greetedInSessionRef.current = null;
+      stopAll({ releaseAudio: true });
+      if (open) {
+        onCloseRef.current();
+      }
+    } else if (prevUserId && currentUserId && prevUserId !== currentUserId) {
+      hydratedConvKeyRef.current = null;
+      greetedInSessionRef.current = null;
+      stopAll({ releaseAudio: true });
+    }
+  }, [session?.user?.id, open, stopAll]);
 
   // Close compact Quick Menu on outside click
   useEffect(() => {
@@ -559,9 +605,9 @@ export function VoiceAssistantSheet({ open, onClose }: VoiceAssistantSheetProps)
     });
   }, []);
 
-  // Preload the in-app Arabic voice model once in background worker when sheet opens
+  // Preload the in-app Arabic voice model once in background worker when sheet opens for an authenticated student
   useEffect(() => {
-    if (!open) return;
+    if (!open || !hasValidSession) return;
     if (lang !== 'ar' || !inAppArabicSupported || isArabicTtsReady()) return;
     const tOpen = performance.now();
     void loadArabicTtsEngine()
@@ -573,12 +619,15 @@ export function VoiceAssistantSheet({ open, onClose }: VoiceAssistantSheetProps)
       .catch(() => {
         // Status already updated via subscription
       });
-  }, [open, lang, inAppArabicSupported]);
+  }, [open, hasValidSession, lang, inAppArabicSupported]);
 
   // Secondary fallback: browser SpeechSynthesis (used for English mode or if in-app Arabic fails)
   const speakWithSystemFallback = useCallback(
-    (text: string, options?: { isAuto?: boolean; isArabicFallback?: boolean }) => {
-      if (voiceMutedRef.current) return;
+    (
+      text: string,
+      options?: { isAuto?: boolean; isArabicFallback?: boolean; cancelledJustNow?: boolean }
+    ) => {
+      if (voiceMutedRef.current || !activeSessionUserIdRef.current) return;
       const cleaned = text.trim();
       if (!cleaned) return;
 
@@ -597,12 +646,6 @@ export function VoiceAssistantSheet({ open, onClose }: VoiceAssistantSheetProps)
         setFallbackActive(true);
       }
 
-      try {
-        if (synth.paused) synth.resume();
-      } catch {
-        // Ignore resume errors
-      }
-
       const availableVoices = synth.getVoices();
       const matchingVoice = selectBestSystemVoice(availableVoices, lang);
       const fallbackVoice = matchingVoice ? null : selectFallbackSystemVoice(availableVoices, lang);
@@ -612,12 +655,32 @@ export function VoiceAssistantSheet({ open, onClose }: VoiceAssistantSheetProps)
       let startedOnce = false;
       let triedFallbackVoice = false;
 
+      const clearResumePulse = () => {
+        if (resumePulseRef.current !== null) {
+          window.clearInterval(resumePulseRef.current);
+          resumePulseRef.current = null;
+        }
+      };
+
       const speakSegment = (segmentText: string, mode: 'matched' | 'default' | 'fallback') => {
-        if (!mountedRef.current || speechSessionRef.current !== sessionId || voiceMutedRef.current) {
+        if (
+          !mountedRef.current ||
+          speechSessionRef.current !== sessionId ||
+          voiceMutedRef.current ||
+          !activeSessionUserIdRef.current
+        ) {
           return;
         }
 
         try {
+          if (synth.paused) {
+            try {
+              synth.resume();
+            } catch {
+              // Ignore resume errors
+            }
+          }
+
           const utterance = new window.SpeechSynthesisUtterance(segmentText);
           utterance.volume = 1;
           utterance.pitch = 1;
@@ -651,6 +714,19 @@ export function VoiceAssistantSheet({ open, onClose }: VoiceAssistantSheetProps)
             setVoiceError(null);
             setLastErrorAction(null);
             setRobotState('speaking');
+            // Workaround for Chrome/Android & iOS Safari silently pausing utterances longer than ~14s
+            clearResumePulse();
+            resumePulseRef.current = window.setInterval(() => {
+              if (!mountedRef.current || speechSessionRef.current !== sessionId) {
+                clearResumePulse();
+                return;
+              }
+              try {
+                if (synth.speaking && synth.paused) synth.resume();
+              } catch {
+                clearResumePulse();
+              }
+            }, 8000);
           };
 
           utterance.onboundary = () => {
@@ -667,12 +743,13 @@ export function VoiceAssistantSheet({ open, onClose }: VoiceAssistantSheetProps)
           utterance.onend = () => {
             if (!mountedRef.current || speechSessionRef.current !== sessionId) return;
             activeUtteranceRef.current = null;
+            clearResumePulse();
             if (boundaryTimerRef.current !== null) {
               window.clearTimeout(boundaryTimerRef.current);
               boundaryTimerRef.current = null;
             }
             setBoundaryPulse(false);
-            if (index < segments.length && !voiceMutedRef.current) {
+            if (index < segments.length && !voiceMutedRef.current && activeSessionUserIdRef.current) {
               speakSegment(segments[index++], mode);
             } else {
               setRobotState('idle');
@@ -682,6 +759,7 @@ export function VoiceAssistantSheet({ open, onClose }: VoiceAssistantSheetProps)
           utterance.onerror = (ev) => {
             if (!mountedRef.current || speechSessionRef.current !== sessionId) return;
             activeUtteranceRef.current = null;
+            clearResumePulse();
             if (startWatchdogRef.current !== null) {
               window.clearTimeout(startWatchdogRef.current);
               startWatchdogRef.current = null;
@@ -722,10 +800,11 @@ export function VoiceAssistantSheet({ open, onClose }: VoiceAssistantSheetProps)
               stopSpeech();
               setRobotState('idle');
               setBlockedText(cleaned);
-            }, options?.isAuto ? 2200 : 3000);
+            }, options?.isAuto ? 4000 : 6000);
           }
         } catch {
           activeUtteranceRef.current = null;
+          clearResumePulse();
           setBoundaryPulse(false);
           setVoiceError(t.voice.ttsError);
           setLastErrorAction('speak');
@@ -733,15 +812,35 @@ export function VoiceAssistantSheet({ open, onClose }: VoiceAssistantSheetProps)
         }
       };
 
-      const firstSegment = segments[index++];
-      speakSegment(firstSegment, matchingVoice ? 'matched' : 'default');
+      const startFirstSegment = () => {
+        if (!mountedRef.current || speechSessionRef.current !== sessionId || voiceMutedRef.current) {
+          return;
+        }
+        const firstSegment = segments[index++];
+        if (!firstSegment) return;
+        speakSegment(firstSegment, matchingVoice ? 'matched' : 'default');
+      };
+
+      // Chrome/Android & Safari can drop a new utterance if speak() runs synchronously right after cancel()
+      if (options?.cancelledJustNow) {
+        if (speakDelayTimerRef.current !== null) {
+          window.clearTimeout(speakDelayTimerRef.current);
+        }
+        speakDelayTimerRef.current = window.setTimeout(() => {
+          speakDelayTimerRef.current = null;
+          startFirstSegment();
+        }, 60);
+      } else {
+        startFirstSegment();
+      }
     },
     [lang, stopSpeech, targetLangTag, t.voice.ttsError, t.voice.ttsUnavailable]
   );
 
-  // Primary speech entrypoint: respects Hide/Show Assistant Voice toggle cleanly
+  // Primary speech entrypoint: respects Hide/Show Assistant Voice toggle and Supabase session cleanly
   const speakText = useCallback(
     (text: string, options?: { isAuto?: boolean }) => {
+      if (!activeSessionUserIdRef.current) return;
       const cleaned = text.trim();
       if (!cleaned) return;
       if (voiceMutedRef.current) {
@@ -752,7 +851,7 @@ export function VoiceAssistantSheet({ open, onClose }: VoiceAssistantSheetProps)
         unlockSharedAudio();
       }
 
-      stopSpeech();
+      const cancelledJustNow = stopSpeech();
       setVoiceError(null);
       setBlockedText(null);
       setLastErrorAction(null);
@@ -760,12 +859,16 @@ export function VoiceAssistantSheet({ open, onClose }: VoiceAssistantSheetProps)
 
       if (lang !== 'ar') {
         setFallbackActive(false);
-        speakWithSystemFallback(cleaned, { isAuto: options?.isAuto });
+        speakWithSystemFallback(cleaned, { isAuto: options?.isAuto, cancelledJustNow });
         return;
       }
 
       if (!inAppArabicSupported) {
-        speakWithSystemFallback(cleaned, { isAuto: options?.isAuto, isArabicFallback: true });
+        speakWithSystemFallback(cleaned, {
+          isAuto: options?.isAuto,
+          isArabicFallback: true,
+          cancelledJustNow,
+        });
         return;
       }
 
@@ -867,15 +970,15 @@ export function VoiceAssistantSheet({ open, onClose }: VoiceAssistantSheetProps)
     [inAppArabicSupported, lang, speakWithSystemFallback, stopSpeech, t.voice.ttsError]
   );
 
-  // Hydrate saved conversations & personalized greeting
+  // Hydrate saved conversations & personalized greeting (authenticated students only)
   useEffect(() => {
-    if (!open) return;
+    if (!open || !hasValidSession || !user) return;
 
     const meta = (user?.user_metadata || {}) as Record<string, unknown>;
     const rawFullName =
       profile?.full_name?.trim() ||
       (typeof meta.full_name === 'string' ? meta.full_name.trim() : '');
-    const firstName = user ? extractFirstName(rawFullName) : '';
+    const firstName = extractFirstName(rawFullName);
     const convKey = conversationsStorageKey(user?.id, lang);
 
     if (hydratedConvKeyRef.current !== convKey) {
@@ -928,7 +1031,7 @@ export function VoiceAssistantSheet({ open, onClose }: VoiceAssistantSheetProps)
         setLastAssistantText(personalized);
       }
     }
-  }, [open, user, profile?.full_name, lang, inAppArabicSupported, speakText, t.voice.conversationDefaultTitle, messages]);
+  }, [open, hasValidSession, user, profile?.full_name, lang, inAppArabicSupported, speakText, t.voice.conversationDefaultTitle, messages]);
 
   // Persist active conversation messages (skip transient searching placeholders)
   useEffect(() => {
@@ -957,6 +1060,7 @@ export function VoiceAssistantSheet({ open, onClose }: VoiceAssistantSheetProps)
   }, [activeConvId, messages, lastIntentId, user?.id, lang]);
 
   // Cancel speech/mic cleanly on tab background, pagehide, or Escape
+  // NOTE: onClose is stored in onCloseRef so parent re-renders NEVER trigger stopAll() mid-speech!
   useEffect(() => {
     if (!open) return;
     const handleVisibility = () => {
@@ -972,7 +1076,7 @@ export function VoiceAssistantSheet({ open, onClose }: VoiceAssistantSheetProps)
           return;
         }
         stopAll();
-        onClose();
+        onCloseRef.current();
       }
     };
 
@@ -989,7 +1093,7 @@ export function VoiceAssistantSheet({ open, onClose }: VoiceAssistantSheetProps)
       window.removeEventListener('keydown', onKeyDown);
       stopAll();
     };
-  }, [open, onClose, stopAll]);
+  }, [open, stopAll]);
 
   useEffect(() => {
     return () => {
@@ -1005,6 +1109,7 @@ export function VoiceAssistantSheet({ open, onClose }: VoiceAssistantSheetProps)
   // Shared executor for both free-form queries and Quick Menu actions
   const processQuery = useCallback(
     (query: string, options?: { quickId?: string }) => {
+      if (!activeSessionUserIdRef.current) return;
       const cleaned = query.trim();
       if (!cleaned) return;
 
@@ -1149,6 +1254,7 @@ export function VoiceAssistantSheet({ open, onClose }: VoiceAssistantSheetProps)
   );
 
   const handleStartListening = () => {
+    if (!activeSessionUserIdRef.current) return;
     if (recognitionSupport !== 'local_ready') return;
     if (recognitionRef.current) return;
 
@@ -1426,7 +1532,7 @@ export function VoiceAssistantSheet({ open, onClose }: VoiceAssistantSheetProps)
     onClose();
   };
 
-  if (!open) return null;
+  if (!open || !hasValidSession) return null;
 
   const isDownloadingModel = lang === 'ar' && !voiceMuted && engineStage === 'downloading';
   const showExactDownloadPercent =
@@ -1474,7 +1580,7 @@ export function VoiceAssistantSheet({ open, onClose }: VoiceAssistantSheetProps)
       aria-modal="true"
       aria-labelledby="voice-assistant-title"
     >
-      <div className="w-full sm:max-w-lg max-h-[92dvh] h-[90dvh] sm:h-[85dvh] flex flex-col bg-white dark:bg-[#191327] rounded-t-3xl sm:rounded-3xl border border-[#E7E2F1] dark:border-[#2C2244] shadow-2xl overflow-hidden animate-sheet-up">
+      <div className="w-full sm:max-w-lg max-h-[92dvh] h-[90dvh] sm:h-[85dvh] flex flex-col tp-glass-strong rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden animate-sheet-up">
         {/* Header */}
         <div className="tp-hero-wallpaper px-4 py-3.5 text-white flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
@@ -1724,7 +1830,7 @@ export function VoiceAssistantSheet({ open, onClose }: VoiceAssistantSheetProps)
                             className="min-h-[26px] px-2.5 rounded-lg bg-[#4F2987] hover:bg-[#3D1F69] text-white text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
                           >
                             <span>{card.routeLabel || t.voice.viewDetails}</span>
-                            <ArrowLeft className="w-3 h-3" />
+                            <ArrowLeft className="w-3 h-3 ltr:rotate-180" />
                           </button>
                         </div>
                       </div>
@@ -1753,7 +1859,7 @@ export function VoiceAssistantSheet({ open, onClose }: VoiceAssistantSheetProps)
                       className="min-h-[32px] px-3 rounded-xl bg-[#4F2987] hover:bg-[#3D1F69] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                     >
                       <span>{msg.routeLabel || t.voice.openSection}</span>
-                      <ArrowLeft className="w-3.5 h-3.5" />
+                      <ArrowLeft className="w-3.5 h-3.5 ltr:rotate-180" />
                     </button>
                   )}
                 </div>
@@ -1769,7 +1875,7 @@ export function VoiceAssistantSheet({ open, onClose }: VoiceAssistantSheetProps)
             3. Assistant control buttons (4 controls in order + Hide/Show Voice toggle) */}
         <div
           ref={menuContainerRef}
-          className="border-t border-[#ECE7F4] dark:border-[#2A2040] bg-white dark:bg-[#191327] px-3.5 pt-2.5 pb-3 space-y-2 shrink-0 relative"
+          className="border-t border-white/40 dark:border-white/10 tp-glass-bar px-3.5 pt-2.5 pb-3 space-y-2 shrink-0 relative"
         >
           {/* Active speech status hint (subtle, non-intrusive) */}
           {recognitionSupport === 'local_ready' && !voiceError && robotState !== 'speaking' && (

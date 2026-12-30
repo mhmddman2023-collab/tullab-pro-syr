@@ -1,18 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
+  ArrowLeft,
   ArrowRight,
-  Calendar,
   Heart,
   MapPin,
   Navigation,
+  RefreshCw,
   Search,
   Tag,
-  X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
-import { fetchApprovedOffers, toggleFavoriteOffer } from '../services/dataService';
+import { supabase } from '../lib/supabase';
+import {
+  clearOffersCache,
+  fetchApprovedOffers,
+  toggleFavoriteOffer,
+} from '../services/dataService';
 import { haversineDistanceKm, isValidSafeUrl, toUserFriendlyError } from '../lib/errors';
+import { ListingDetailsView } from '../components/directory/ListingDetailsView';
 import type { Offer, OfferCategory } from '../types';
 
 const CATEGORIES: Array<OfferCategory | 'all'> = [
@@ -35,15 +42,17 @@ export function OffersPage() {
     governorates,
     requireMember,
     showToast,
+    openDirectory,
     navigate,
     offersIntent,
     clearOffersIntent,
   } = useApp();
   const { user, favoriteOfferIds, setFavoriteOfferIds } = useAuth();
-  const BackIcon = ArrowRight;
+  const BackIcon = lang === 'ar' ? ArrowRight : ArrowLeft;
 
   const [offers, setOffers] = useState<Offer[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState<OfferCategory | 'all'>(
     offersIntent?.category ?? 'all'
@@ -55,6 +64,14 @@ export function OffersPage() {
   const [selectedOffer, setSelectedOffer] = useState<Offer | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const pendingOfferIdRef = useRef<string | null>(offersIntent?.selectedOfferId ?? null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const requestLocation = useCallback(() => {
     if (!navigator.geolocation) {
@@ -97,13 +114,36 @@ export function OffersPage() {
     clearOffersIntent();
   }, [offersIntent, clearOffersIntent, requestLocation]);
 
+  const offersRequestIdRef = useRef(0);
+  const offersCountRef = useRef(0);
+
   useEffect(() => {
-    let active = true;
-    setLoading(true);
-    fetchApprovedOffers({ category, governorateId })
-      .then((rows) => {
-        if (!active) return;
+    offersCountRef.current = offers.length;
+  }, [offers.length]);
+
+  const loadOffers = useCallback(
+    async (opts?: { forceRefresh?: boolean; silent?: boolean }) => {
+      const requestId = ++offersRequestIdRef.current;
+      if (!opts?.silent) {
+        setLoading(true);
+        setLoadError(null);
+      }
+      try {
+        const rows = await fetchApprovedOffers({
+          category,
+          governorateId,
+          throwOnError: true,
+          forceRefresh: opts?.forceRefresh,
+          preserveOnEmpty: Boolean(opts?.silent && offersCountRef.current > 0),
+        });
+        if (!mountedRef.current || requestId !== offersRequestIdRef.current) return;
+        if (opts?.silent && rows.length === 0 && offersCountRef.current > 0) {
+          console.warn('[offers-page] silent refresh returned empty; preserving previous offers');
+          setLoadError(toUserFriendlyError(new Error('EMPTY_REFRESH_RESULT'), lang));
+          return;
+        }
         setOffers(rows);
+        setLoadError(null);
         if (pendingOfferIdRef.current) {
           const match = rows.find((o) => o.id === pendingOfferIdRef.current);
           if (match) {
@@ -111,14 +151,48 @@ export function OffersPage() {
             pendingOfferIdRef.current = null;
           }
         }
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
+      } catch (err) {
+        if (!mountedRef.current || requestId !== offersRequestIdRef.current) return;
+        console.error('[offers-page] load failed:', err);
+        setLoadError(toUserFriendlyError(err, lang));
+      } finally {
+        if (mountedRef.current && !opts?.silent && requestId === offersRequestIdRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [category, governorateId, lang]
+  );
+
+  useEffect(() => {
+    void loadOffers();
+  }, [loadOffers]);
+
+  useEffect(() => {
+    const client = supabase;
+    if (!client) return;
+
+    let debounceTimer: number | null = null;
+    const handleChange = () => {
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = null;
+        clearOffersCache();
+        void loadOffers({ forceRefresh: true, silent: true });
+      }, 250);
     };
-  }, [category, governorateId]);
+
+    const channel = client
+      .channel('offers-page-live')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'offers' }, handleChange)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'businesses' }, handleChange)
+      .subscribe();
+
+    return () => {
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      void client.removeChannel(channel);
+    };
+  }, [loadOffers]);
 
   const handleNearMe = () => {
     if (userCoords) {
@@ -218,7 +292,7 @@ export function OffersPage() {
       </div>
 
       {/* Independent Category Search & Filters */}
-      <div className="bg-white dark:bg-[#191327] rounded-3xl p-4 border border-[#E7E2F1] dark:border-[#2C2244] space-y-3 shadow-sm">
+      <div className="tp-glass rounded-3xl p-4 space-y-3">
         <div className="flex flex-col md:flex-row gap-3">
           <div className="relative flex-1">
             <Search className="w-4 h-4 text-[#6D6282] dark:text-[#ACA0C3] absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -309,6 +383,25 @@ export function OffersPage() {
         </div>
       </div>
 
+      {loadError && offers.length > 0 && (
+        <div className="rounded-2xl bg-[#FDF2F4] dark:bg-[#3A1622] border border-[#F5CBD4] dark:border-[#5C2333] p-3.5 flex items-center justify-between gap-3 text-xs text-[#9F1239] dark:text-[#FDA4AF]">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{loadError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              clearOffersCache();
+              void loadOffers({ forceRefresh: true });
+            }}
+            className="font-bold underline shrink-0 cursor-pointer"
+          >
+            {t.common.retry}
+          </button>
+        </div>
+      )}
+
       {/* Offers Grid / Empty State */}
       {loading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -318,6 +411,29 @@ export function OffersPage() {
               className="h-56 rounded-3xl bg-white dark:bg-[#191327] border border-[#E7E2F1] dark:border-[#2C2244] animate-pulse"
             />
           ))}
+        </div>
+      ) : loadError && offers.length === 0 ? (
+        <div className="bg-white dark:bg-[#191327] rounded-3xl p-8 sm:p-10 border border-[#F5CBD4] dark:border-[#5C2333] text-center space-y-3 shadow-sm">
+          <div className="w-12 h-12 rounded-2xl bg-[#FDF2F4] dark:bg-[#3A1622] text-[#B91C47] dark:text-[#FDA4AF] mx-auto flex items-center justify-center">
+            <AlertCircle className="w-6 h-6" />
+          </div>
+          <h2 className="text-base font-bold text-[#1A1328] dark:text-[#F4EFFB]">
+            {lang === 'ar' ? 'تعذر تحميل العروض حالياً' : 'Unable to load offers right now'}
+          </h2>
+          <p className="text-xs sm:text-sm text-[#5C5172] dark:text-[#B8AECB] max-w-md mx-auto leading-relaxed">
+            {loadError}
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              clearOffersCache();
+              void loadOffers({ forceRefresh: true });
+            }}
+            className="min-h-[42px] px-5 rounded-xl bg-[#4F2987] hover:bg-[#3D1F69] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>{t.common.retry}</span>
+          </button>
         </div>
       ) : filteredOffers.length === 0 ? (
         <div className="bg-white dark:bg-[#191327] rounded-3xl p-10 border border-[#E7E2F1] dark:border-[#2C2244] text-center space-y-3 shadow-sm">
@@ -357,7 +473,7 @@ export function OffersPage() {
             return (
               <div
                 key={offer.id}
-                className="bg-white dark:bg-[#191327] rounded-3xl overflow-hidden border border-[#E7E2F1] dark:border-[#2C2244] flex flex-col shadow-sm"
+                className="tp-glass-card rounded-3xl overflow-hidden flex flex-col hover:border-[#4F2987]/50 transition-all hover:-translate-y-0.5"
               >
                 <button
                   type="button"
@@ -368,6 +484,8 @@ export function OffersPage() {
                     <img
                       src={imgSrc}
                       alt={lang === 'ar' ? offer.title_ar : offer.title_en || offer.title_ar}
+                      loading="lazy"
+                      decoding="async"
                       referrerPolicy="no-referrer"
                       className="w-full h-full object-cover"
                     />
@@ -380,7 +498,11 @@ export function OffersPage() {
                   <div className="space-y-1.5">
                     <div className="flex items-start justify-between gap-2">
                       <div className="text-xs text-[#6D6282] dark:text-[#ACA0C3]">
-                        {offer.business?.name_ar || t.offers.categories[offer.category]} ·{' '}
+                        {(lang === 'ar'
+                          ? offer.business?.name_ar
+                          : offer.business?.name_en || offer.business?.name_ar) ||
+                          t.offers.categories[offer.category]}{' '}
+                        ·{' '}
                         <span className="font-bold text-[#4F2987] dark:text-[#E4C981]">
                           {offer.discount_label}
                         </span>
@@ -433,114 +555,18 @@ export function OffersPage() {
         </div>
       )}
 
-      {/* Offer Details Modal */}
+      {/* Offer Details Page */}
       {selectedOffer && (
-        <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#140B24]/60 backdrop-blur-sm p-0 sm:p-4"
-          onClick={() => setSelectedOffer(null)}
-        >
-          <div
-            className="w-full sm:max-w-lg max-h-[88vh] overflow-y-auto bg-white dark:bg-[#191327] rounded-t-3xl sm:rounded-3xl border border-[#E7E2F1] dark:border-[#2C2244] animate-sheet-up"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="h-44 bg-[#EFE9F9] dark:bg-[#241A38] relative flex items-center justify-center">
-              {selectedOffer.image_url && isValidSafeUrl(selectedOffer.image_url) ? (
-                <img
-                  src={selectedOffer.image_url}
-                  alt={selectedOffer.title_ar}
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                <Tag className="w-12 h-12 text-[#4F2987]/40 dark:text-[#E4C981]/40" />
-              )}
-              <button
-                type="button"
-                onClick={() => setSelectedOffer(null)}
-                aria-label={t.common.close}
-                className="absolute top-3 end-3 w-10 h-10 rounded-full bg-white/90 text-[#1A1328] flex items-center justify-center shadow cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="p-6 space-y-4">
-              <div className="space-y-1">
-                <div className="text-xs font-semibold text-[#4F2987] dark:text-[#E4C981]">
-                  {selectedOffer.business?.name_ar || t.offers.categories[selectedOffer.category]} ·{' '}
-                  {selectedOffer.discount_label}
-                </div>
-                <h2 className="text-xl font-extrabold text-[#1A1328] dark:text-[#F4EFFB]">
-                  {lang === 'ar'
-                    ? selectedOffer.title_ar
-                    : selectedOffer.title_en || selectedOffer.title_ar}
-                </h2>
-              </div>
-
-              <p className="text-sm text-[#4E4364] dark:text-[#C5BCD9] leading-relaxed">
-                {lang === 'ar'
-                  ? selectedOffer.description_ar
-                  : selectedOffer.description_en || selectedOffer.description_ar}
-              </p>
-
-              <div className="space-y-2.5 pt-2 border-t border-[#EFEAF6] dark:border-[#2A2040] text-sm">
-                <div>
-                  <div className="text-xs font-bold text-[#1A1328] dark:text-[#F4EFFB]">
-                    {t.offers.howToRedeem}
-                  </div>
-                  <p className="text-xs text-[#5C5172] dark:text-[#B8AECB] mt-0.5 leading-relaxed">
-                    {lang === 'ar'
-                      ? selectedOffer.how_to_redeem_ar
-                      : selectedOffer.how_to_redeem_en || selectedOffer.how_to_redeem_ar}
-                  </p>
-                </div>
-
-                {(selectedOffer.address_ar || selectedOffer.business?.address_ar) && (
-                  <div className="flex items-start gap-2 text-xs text-[#5C5172] dark:text-[#B8AECB]">
-                    <MapPin className="w-4 h-4 shrink-0 text-[#4F2987] dark:text-[#E4C981] mt-0.5" />
-                    <span>{selectedOffer.address_ar || selectedOffer.business?.address_ar}</span>
-                  </div>
-                )}
-
-                {(selectedOffer.starts_at || selectedOffer.ends_at) && (
-                  <div className="flex items-center gap-2 text-xs text-[#5C5172] dark:text-[#B8AECB]">
-                    <Calendar className="w-4 h-4 shrink-0 text-[#4F2987] dark:text-[#E4C981]" />
-                    <span>
-                      {selectedOffer.starts_at
-                        ? `${t.offers.startsAt}: ${new Date(
-                            selectedOffer.starts_at
-                          ).toLocaleDateString(lang === 'ar' ? 'ar-SY' : 'en-US')}`
-                        : ''}
-                      {selectedOffer.starts_at && selectedOffer.ends_at ? ' · ' : ''}
-                      {selectedOffer.ends_at
-                        ? `${t.offers.endsAt}: ${new Date(
-                            selectedOffer.ends_at
-                          ).toLocaleDateString(lang === 'ar' ? 'ar-SY' : 'en-US')}`
-                        : ''}
-                    </span>
-                  </div>
-                )}
-              </div>
-
-              <button
-                type="button"
-                onClick={() => handleToggleFavorite(selectedOffer.id)}
-                className="w-full min-h-[48px] rounded-xl bg-[#4F2987] hover:bg-[#3D1F69] text-white font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
-              >
-                <Heart
-                  className={`w-4 h-4 ${
-                    favoriteOfferIds.includes(selectedOffer.id) ? 'fill-current' : ''
-                  }`}
-                />
-                <span>
-                  {favoriteOfferIds.includes(selectedOffer.id)
-                    ? t.offers.removeFromFavorites
-                    : t.offers.saveToFavorites}
-                </span>
-              </button>
-            </div>
-          </div>
-        </div>
+        <ListingDetailsView
+          kind="offer"
+          offer={selectedOffer}
+          isFavorite={favoriteOfferIds.includes(selectedOffer.id)}
+          onToggleFavorite={(offerId) => void handleToggleFavorite(offerId)}
+          onOpenBusiness={(businessId, category) =>
+            openDirectory({ category, selectedListingId: businessId })
+          }
+          onClose={() => setSelectedOffer(null)}
+        />
       )}
     </div>
   );

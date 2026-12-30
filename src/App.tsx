@@ -5,7 +5,10 @@
 
 import { AuthProvider } from './context/AuthContext';
 import { AppProvider, useApp } from './context/AppContext';
+import { AppLockProvider } from './context/AppLockContext';
+import { AppLockGate } from './components/AppLockGate';
 import { AppShell } from './components/AppShell';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { GuestGateSheet } from './components/GuestGateSheet';
 import { ToastBanner } from './components/ToastBanner';
 import { SplashPage } from './pages/SplashPage';
@@ -20,6 +23,7 @@ import {
 import { HomePage } from './pages/HomePage';
 import { OffersPage } from './pages/OffersPage';
 import { StudentDirectoryPage } from './pages/StudentDirectoryPage';
+import { CategoryDirectoryPage } from './pages/CategoryDirectoryPage';
 import { FavoritesPage } from './pages/FavoritesPage';
 import { NewsPage } from './pages/NewsPage';
 import { UniversitiesPage } from './pages/UniversitiesPage';
@@ -33,7 +37,7 @@ import { SettingsPage } from './pages/SettingsPage';
 import { AboutPage, PrivacyPage, TermsPage, UserGuidePage } from './pages/StaticInfoPages';
 
 function AppRouter() {
-  const { route } = useApp();
+  const { route, lang, navigate } = useApp();
 
   if (route === 'splash') return <SplashPage />;
   if (route === 'welcome') return <WelcomePage />;
@@ -50,6 +54,30 @@ function AppRouter() {
       break;
     case 'directory':
       page = <StudentDirectoryPage />;
+      break;
+    case 'category-stores':
+      page = <CategoryDirectoryPage key="category-stores" category="stores" backRoute="home" />;
+      break;
+    case 'category-restaurants':
+      page = <CategoryDirectoryPage key="category-restaurants" category="restaurants" backRoute="home" />;
+      break;
+    case 'category-cafes':
+      page = <CategoryDirectoryPage key="category-cafes" category="cafes" backRoute="home" />;
+      break;
+    case 'category-hotels':
+      page = <CategoryDirectoryPage key="category-hotels" category="hotels" backRoute="home" />;
+      break;
+    case 'category-stationery':
+      page = <CategoryDirectoryPage key="category-stationery" category="stationery" backRoute="directory" />;
+      break;
+    case 'category-bookstores':
+      page = <CategoryDirectoryPage key="category-bookstores" category="bookstores" backRoute="directory" />;
+      break;
+    case 'category-institutes':
+      page = <CategoryDirectoryPage key="category-institutes" category="institutes" backRoute="directory" />;
+      break;
+    case 'category-services':
+      page = <CategoryDirectoryPage key="category-services" category="services" backRoute="directory" />;
       break;
     case 'favorites':
       page = <FavoritesPage />;
@@ -99,17 +127,29 @@ function AppRouter() {
       break;
   }
 
-  return <AppShell>{page}</AppShell>;
+  return (
+    <AppShell>
+      <ErrorBoundary lang={lang} resetKey={route} onGoHome={() => navigate('home')}>
+        {page}
+      </ErrorBoundary>
+    </AppShell>
+  );
 }
 
 export default function App() {
   return (
-    <AuthProvider>
-      <AppProvider>
-        <AppRouter />
-        <GuestGateSheet />
-        <ToastBanner />
-      </AppProvider>
-    </AuthProvider>
+    <ErrorBoundary>
+      <AuthProvider>
+        <AppProvider>
+          <AppLockProvider>
+            <AppLockGate>
+              <AppRouter />
+              <GuestGateSheet />
+            </AppLockGate>
+            <ToastBanner />
+          </AppLockProvider>
+        </AppProvider>
+      </AuthProvider>
+    </ErrorBoundary>
   );
 }

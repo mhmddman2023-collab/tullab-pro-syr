@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Award,
   CheckCircle2,
@@ -95,8 +95,8 @@ export function QuizPlayer({
         // Gracefully grade locally if RPC is unavailable, without claiming rewards
         onNotify(
           isAr
-            ? 'تعذر تسجيل النتيجة في الخادم؛ تم التصحيح محلياً بدون احتساب نقاط.'
-            : 'Could not reach the server; quiz was graded locally without awarding points.',
+            ? 'تعذر حفظ النتيجة حالياً؛ تم التصحيح محلياً بدون احتساب نقاط.'
+            : 'Could not save the result right now; quiz was graded locally without awarding points.',
           'info'
         );
       } finally {

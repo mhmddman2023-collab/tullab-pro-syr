@@ -723,72 +723,6 @@ const StudyAnalyzeSchema = z.object({
   outputLanguage: z.enum(["ar", "en"]).default("ar"),
 });
 
-const SUMMARY_PROPERTIES = {
-  lecture_title: { type: "string" },
-  subject_info: { type: "string" },
-  executive_summary: { type: "string" },
-  key_ideas: { type: "array", items: { type: "string" } },
-  sections: {
-    type: "array",
-    items: {
-      type: "object",
-      properties: {
-        heading: { type: "string" },
-        summary: { type: "string" },
-      },
-      required: ["heading", "summary"],
-    },
-  },
-  difficult_concepts: {
-    type: "array",
-    items: {
-      type: "object",
-      properties: {
-        concept: { type: "string" },
-        explanation: { type: "string" },
-      },
-      required: ["concept", "explanation"],
-    },
-  },
-  glossary: {
-    type: "array",
-    items: {
-      type: "object",
-      properties: {
-        term: { type: "string" },
-        definition: { type: "string" },
-      },
-      required: ["term", "definition"],
-    },
-  },
-  study_tips: { type: "array", items: { type: "string" } },
-  practice_questions: {
-    type: "array",
-    items: {
-      type: "object",
-      properties: {
-        question: { type: "string" },
-        answer: { type: "string" },
-      },
-      required: ["question", "answer"],
-    },
-  },
-};
-
-const QUIZ_QUESTION_SCHEMA = {
-  type: "array",
-  items: {
-    type: "object",
-    properties: {
-      question_text: { type: "string" },
-      options: { type: "array", items: { type: "string" } },
-      correct_option_index: { type: "integer" },
-      explanation: { type: "string" },
-    },
-    required: ["question_text", "options", "correct_option_index", "explanation"],
-  },
-};
-
 // Public service readiness endpoint (no secrets exposed)
 app.get("/api/health", (_req, res) => {
   res.json({
@@ -1348,11 +1282,42 @@ ${hasText ? `Lecture Text:\n${rawText.trim()}` : "Analyze the attached lecture f
         title,
         [universityName, facultyName, subjectName].filter(Boolean).join(" — ")
       );
+      const rawQuestions = Array.isArray(rawJson.quiz_questions)
+        ? (rawJson.quiz_questions as Array<{
+            question_text?: unknown;
+            options?: unknown;
+            correct_option_index?: unknown;
+            explanation?: unknown;
+          }>)
+        : [];
+      const sanitizedQuizQuestions = rawQuestions
+        .filter(
+          (q) =>
+            q &&
+            typeof q.question_text === "string" &&
+            Array.isArray(q.options) &&
+            q.options.length >= 2
+        )
+        .map((q) => {
+          const cleanOptions = (q.options as unknown[])
+            .filter((opt): opt is string => typeof opt === "string")
+            .slice(0, 6);
+          return {
+            question_text: q.question_text as string,
+            options: cleanOptions,
+            correct_option_index: Math.max(
+              0,
+              Math.min(Math.max(0, cleanOptions.length - 1), Number(q.correct_option_index) || 0)
+            ),
+            explanation: typeof q.explanation === "string" ? q.explanation : "",
+          };
+        })
+        .filter((q) => q.options.length >= 2);
       res.json({
         ok: true,
         result: {
           ...summary,
-          quiz_questions: Array.isArray(rawJson.quiz_questions) ? rawJson.quiz_questions : [],
+          quiz_questions: sanitizedQuizQuestions,
         },
       });
     } catch (err) {
@@ -1364,9 +1329,14 @@ ${hasText ? `Lecture Text:\n${rawText.trim()}` : "Analyze the attached lecture f
 );
 
 // Fallback error handler
-app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
-  console.error("[server] unhandled error:", err.message);
-  if (err.message.includes("entity too large")) {
+app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  const errMsg = err instanceof Error ? err.message : String(err || "UNKNOWN_ERROR");
+  const errType =
+    err && typeof err === "object" && "type" in err
+      ? String((err as { type?: unknown }).type || "")
+      : "";
+  console.error("[server] unhandled error:", errMsg);
+  if (errType === "entity.too.large" || errMsg.toLowerCase().includes("entity too large")) {
     res.status(413).json({
       error: "حجم الملف المرفق كبير جداً. الحد الأقصى لملف PDF هو 11 ميغابايت.",
     });

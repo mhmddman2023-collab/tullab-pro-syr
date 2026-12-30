@@ -22,7 +22,11 @@ import { useAuth } from '../context/AuthContext';
 import { BrandMark } from './BrandMark';
 import { AiRobotIcon } from './AiRobotIcon';
 import { VoiceAssistantSheet } from './VoiceAssistantSheet';
-import { preloadArabicTtsIfCached } from '../services/arabicTtsEngine';
+import {
+  preloadArabicTtsIfCached,
+  releaseSharedAudio,
+  unlockSharedAudio,
+} from '../services/arabicTtsEngine';
 import { isValidSafeUrl } from '../lib/errors';
 import type { RouteId } from '../types';
 
@@ -32,7 +36,8 @@ interface AppShellProps {
 
 export function AppShell({ children }: AppShellProps) {
   const { route, navigate, openOffers, t, lang, setLang, theme, setTheme, openGuestGate } = useApp();
-  const { isVerifiedMember, profile, isAuthenticated } = useAuth();
+  const { isVerifiedMember, profile, isAuthenticated, session } = useAuth();
+  const hasValidSession = Boolean(isAuthenticated && session?.user?.id);
 
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [holdingRobot, setHoldingRobot] = useState(false);
@@ -49,8 +54,41 @@ export function AppShell({ children }: AppShellProps) {
     setHoldingRobot(false);
   }, []);
 
+  const handleCloseVoice = useCallback(() => {
+    setVoiceOpen(false);
+  }, []);
+
+  // Immediately stop active voice/audio and close assistant when signed out
+  useEffect(() => {
+    if (hasValidSession) return;
+    clearHoldTimer();
+    longPressFiredRef.current = false;
+    setVoiceOpen(false);
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        if (
+          window.speechSynthesis.speaking ||
+          window.speechSynthesis.pending ||
+          window.speechSynthesis.paused
+        ) {
+          window.speechSynthesis.cancel();
+        }
+      } catch {
+        // Ignore browser cancel errors
+      }
+    }
+    releaseSharedAudio();
+  }, [hasValidSession, clearHoldTimer]);
+
   const beginHold = useCallback(() => {
     if (voiceOpen || holdTimerRef.current !== null) return;
+    if (!hasValidSession) {
+      longPressFiredRef.current = false;
+      clearHoldTimer();
+      return;
+    }
+    // Unlock HTML audio & speechSynthesis synchronously inside the user gesture for iPhone Safari / Android Chrome
+    unlockSharedAudio();
     longPressFiredRef.current = false;
     setHoldingRobot(true);
     holdTimerRef.current = window.setTimeout(() => {
@@ -59,7 +97,7 @@ export function AppShell({ children }: AppShellProps) {
       setHoldingRobot(false);
       setVoiceOpen(true);
     }, HOLD_DURATION_MS);
-  }, [voiceOpen]);
+  }, [voiceOpen, hasValidSession, clearHoldTimer]);
 
   const startHoldTimer = useCallback(
     (e: React.PointerEvent<HTMLButtonElement>) => {
@@ -93,8 +131,14 @@ export function AppShell({ children }: AppShellProps) {
       longPressFiredRef.current = false;
       return;
     }
+    if (!hasValidSession) {
+      clearHoldTimer();
+      openGuestGate();
+      return;
+    }
+    unlockSharedAudio();
     navigate('study');
-  }, [navigate]);
+  }, [hasValidSession, clearHoldTimer, openGuestGate, navigate]);
 
   useEffect(() => {
     return () => {
@@ -104,9 +148,9 @@ export function AppShell({ children }: AppShellProps) {
     };
   }, []);
 
-  // Warm cached Arabic voice model in the background during idle time (zero network download if uncached)
+  // Warm cached Arabic voice model in the background during idle time for signed-in students
   useEffect(() => {
-    if (lang !== 'ar' || typeof window === 'undefined') return;
+    if (!hasValidSession || lang !== 'ar' || typeof window === 'undefined') return;
     const win = window as unknown as {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
       cancelIdleCallback?: (id: number) => void;
@@ -132,7 +176,7 @@ export function AppShell({ children }: AppShellProps) {
         window.clearTimeout(timerId);
       }
     };
-  }, [lang]);
+  }, [hasValidSession, lang]);
 
   const sideNavItems: Array<{
     id: RouteId;
@@ -170,7 +214,7 @@ export function AppShell({ children }: AppShellProps) {
   return (
     <div className="min-h-[100dvh] flex flex-col lg:flex-row bg-[#F6F5F9] dark:bg-[#0D0A14] tp-lattice-bg">
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-64 xl:w-72 lg:fixed lg:inset-y-0 lg:start-0 bg-white dark:bg-[#151022] border-e border-[#E7E2F1] dark:border-[#261D3A] z-30">
+      <aside className="hidden lg:flex lg:flex-col lg:w-64 xl:w-72 lg:fixed lg:inset-y-0 lg:start-0 tp-glass-strong border-e border-[#E7E2F1]/80 dark:border-[#2C2144]/80 z-30">
         <div className="tp-hero-wallpaper px-5 py-6 text-white">
           <button
             type="button"
@@ -315,7 +359,7 @@ export function AppShell({ children }: AppShellProps) {
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col lg:ms-64 xl:ms-72 min-w-0">
         {/* Deep Purple Geometric Top Header */}
-        <header className="sticky top-0 z-30 tp-hero-wallpaper text-white shadow-sm">
+        <header className="sticky top-0 z-30 tp-hero-wallpaper tp-glass-header text-white shadow-[0_8px_28px_rgba(33,16,58,0.22)]">
           <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
             <button
               type="button"
@@ -333,7 +377,11 @@ export function AppShell({ children }: AppShellProps) {
 
             <div className="hidden lg:flex items-center gap-2 text-sm text-white/85 min-w-0">
               <span className="font-semibold text-white truncate">
-                {t.nav[route as keyof typeof t.nav] || t.brand}
+                {(route.startsWith('category-')
+                  ? t.directory.categories[
+                      route.slice('category-'.length) as keyof typeof t.directory.categories
+                    ]
+                  : t.nav[route as keyof typeof t.nav]) || t.brand}
               </span>
               <span aria-hidden="true" className="text-white/40">
                 ·
@@ -348,7 +396,7 @@ export function AppShell({ children }: AppShellProps) {
                 type="button"
                 onClick={() => navigate('notifications')}
                 aria-label={t.nav.notifications}
-                className="w-10 h-10 rounded-full bg-white text-[#3D1F69] hover:bg-[#F4EFFB] flex items-center justify-center transition-colors cursor-pointer shadow-sm"
+                className="w-10 h-10 rounded-full bg-white/92 dark:bg-white/90 text-[#3D1F69] hover:bg-white backdrop-blur-md flex items-center justify-center transition-all cursor-pointer shadow-[0_4px_14px_rgba(20,8,40,0.18)] border border-white/60 active:scale-95"
               >
                 <Bell className="w-[18px] h-[18px]" />
               </button>
@@ -356,7 +404,7 @@ export function AppShell({ children }: AppShellProps) {
                 type="button"
                 onClick={handleProfileClick}
                 aria-label={t.nav.profile}
-                className="w-10 h-10 rounded-full bg-white text-[#3D1F69] hover:bg-[#F4EFFB] flex items-center justify-center transition-colors cursor-pointer shadow-sm overflow-hidden"
+                className="w-10 h-10 rounded-full bg-white/92 dark:bg-white/90 text-[#3D1F69] hover:bg-white backdrop-blur-md flex items-center justify-center transition-all cursor-pointer shadow-[0_4px_14px_rgba(20,8,40,0.18)] border border-white/60 overflow-hidden active:scale-95"
               >
                 {avatarUrl ? (
                   <img
@@ -382,16 +430,16 @@ export function AppShell({ children }: AppShellProps) {
       {/* Floating Sculpted Concave Bottom Navigation Bar */}
       <div className="lg:hidden fixed bottom-0 left-0 right-0 z-40 pointer-events-none px-3.5 pb-safe">
         <nav
-          aria-label="التنقل الرئيسي"
+          aria-label={lang === 'ar' ? 'التنقل الرئيسي' : 'Main navigation'}
           className="pointer-events-auto relative w-full max-w-[420px] mx-auto mb-0.5 h-[72px]"
         >
-          {/* Distortion-free 3-part pill surface with seamless circular center cradle */}
+          {/* Distortion-free 3-part glass pill surface with seamless circular center cradle */}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 flex items-stretch drop-shadow-[0_8px_20px_rgba(72,42,120,0.09)] dark:drop-shadow-[0_12px_26px_rgba(0,0,0,0.45)]"
+            className="pointer-events-none absolute inset-0 flex items-stretch drop-shadow-[0_10px_26px_rgba(72,42,120,0.13)] dark:drop-shadow-[0_14px_30px_rgba(0,0,0,0.52)]"
           >
             {/* Left Rounded Wing */}
-            <div className="flex-1 bg-white dark:bg-[#171126] rounded-s-[36px] border-y border-s border-[#E3DCEF] dark:border-[#2E2347]" />
+            <div className="flex-1 tp-glass-nav-wing rounded-s-[36px] border-y border-s border-[#E3DCEF]/90 dark:border-[#3A2C59]/85" />
 
             {/* Fixed-aspect Center Concave Cradle SVG */}
             <svg
@@ -415,9 +463,9 @@ export function AppShell({ children }: AppShellProps) {
                   <stop offset="100%" stopColor="#E3DCEF" />
                 </linearGradient>
                 <linearGradient id="tpNotchTopStrokeDark" x1="0%" y1="0%" x2="100%" y2="0%">
-                  <stop offset="0%" stopColor="#2E2347" />
-                  <stop offset="50%" stopColor="#4F3A75" />
-                  <stop offset="100%" stopColor="#2E2347" />
+                  <stop offset="0%" stopColor="#3A2C59" />
+                  <stop offset="50%" stopColor="#5C4488" />
+                  <stop offset="100%" stopColor="#3A2C59" />
                 </linearGradient>
               </defs>
 
@@ -425,7 +473,7 @@ export function AppShell({ children }: AppShellProps) {
               <g className="dark:hidden">
                 <path
                   d="M 0 0 L 8 0 C 28 0, 31 42.5, 70 42.5 C 109 42.5, 112 0, 132 0 L 140 0 L 140 72 L 0 72 Z"
-                  fill="#FFFFFF"
+                  fill="rgba(255, 255, 255, 0.90)"
                 />
                 <path
                   d="M 0 0.5 L 8 0.5 C 28 0.5, 31 42.5, 70 42.5 C 109 42.5, 112 0.5, 132 0.5 L 140 0.5"
@@ -445,7 +493,7 @@ export function AppShell({ children }: AppShellProps) {
               <g className="hidden dark:block">
                 <path
                   d="M 0 0 L 8 0 C 28 0, 31 42.5, 70 42.5 C 109 42.5, 112 0, 132 0 L 140 0 L 140 72 L 0 72 Z"
-                  fill="#171126"
+                  fill="rgba(23, 17, 38, 0.88)"
                 />
                 <path
                   d="M 0 0.5 L 8 0.5 C 28 0.5, 31 42.5, 70 42.5 C 109 42.5, 112 0.5, 132 0.5 L 140 0.5"
@@ -455,7 +503,7 @@ export function AppShell({ children }: AppShellProps) {
                 />
                 <path
                   d="M 0 71.5 L 140 71.5"
-                  stroke="#2E2347"
+                  stroke="#3A2C59"
                   strokeWidth="1"
                   fill="none"
                 />
@@ -463,7 +511,7 @@ export function AppShell({ children }: AppShellProps) {
             </svg>
 
             {/* Right Rounded Wing */}
-            <div className="flex-1 bg-white dark:bg-[#171126] rounded-e-[36px] border-y border-e border-[#E3DCEF] dark:border-[#2E2347]" />
+            <div className="flex-1 tp-glass-nav-wing rounded-e-[36px] border-y border-e border-[#E3DCEF]/90 dark:border-[#3A2C59]/85" />
           </div>
 
           {/* Soft diffuse purple halo tucked beneath the center orb inside the dip */}
@@ -484,6 +532,7 @@ export function AppShell({ children }: AppShellProps) {
               active={route === 'news'}
               label={t.nav.news}
               icon={Newspaper}
+              labelLift
               onClick={() => navigate('news')}
             />
 
@@ -550,13 +599,14 @@ export function AppShell({ children }: AppShellProps) {
               active={route === 'complaints'}
               label={t.nav.complaints}
               icon={MessageSquareWarning}
+              labelLift
               onClick={() => navigate('complaints')}
             />
           </div>
         </nav>
       </div>
 
-      <VoiceAssistantSheet open={voiceOpen} onClose={() => setVoiceOpen(false)} />
+      <VoiceAssistantSheet open={voiceOpen && hasValidSession} onClose={handleCloseVoice} />
     </div>
   );
 }
@@ -565,11 +615,13 @@ function MobileTab({
   active,
   label,
   icon: Icon,
+  labelLift = false,
   onClick,
 }: {
   active: boolean;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
+  labelLift?: boolean;
   onClick: () => void;
 }) {
   return (
@@ -585,8 +637,8 @@ function MobileTab({
       <Icon className={`w-[22px] h-[22px] ${active ? 'stroke-[2.2]' : 'stroke-[1.8]'}`} />
       <span
         className={`text-[11.5px] whitespace-nowrap leading-none max-w-full truncate px-0.5 ${
-          active ? 'font-bold' : 'font-semibold'
-        }`}
+          labelLift ? '-translate-y-[2.5px]' : ''
+        } ${active ? 'font-bold' : 'font-semibold'}`}
       >
         {label}
       </span>

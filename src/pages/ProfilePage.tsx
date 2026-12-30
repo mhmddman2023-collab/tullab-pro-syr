@@ -56,14 +56,14 @@ export function ProfilePage() {
   const [feedback, setFeedback] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
 
   const fileRef = useRef<HTMLInputElement>(null);
-  const fetchedOnMountRef = useRef(false);
+  const fetchedUserIdRef = useRef<string | null>(null);
 
   const isAr = lang === 'ar';
 
-  // Fetch the latest real profile record for the authenticated user on mount
+  // Fetch the latest real profile record for the authenticated user on mount or user switch
   useEffect(() => {
-    if (user && isConfigured && !fetchedOnMountRef.current) {
-      fetchedOnMountRef.current = true;
+    if (user && isConfigured && fetchedUserIdRef.current !== user.id) {
+      fetchedUserIdRef.current = user.id;
       void refreshProfile();
     }
   }, [user, isConfigured, refreshProfile]);
@@ -240,8 +240,8 @@ export function ProfilePage() {
       const msg =
         profileError === 'PROFILE_NOT_FOUND' || rawErr === 'PGRST116'
           ? isAr
-            ? 'لم يتم العثور على سجل ملف شخصي في قاعدة البيانات لهذا الحساب بعد.'
-            : 'No saved profile record was found in the database for this account yet.'
+            ? 'لم نتمكن من العثور على بيانات ملفك الشخصي بعد.'
+            : 'We could not find saved profile details for this account yet.'
           : toUserFriendlyError(err, lang);
       setFeedback({ tone: 'error', text: msg });
       showToast(msg, 'error');
@@ -345,11 +345,11 @@ export function ProfilePage() {
             <span className="leading-relaxed font-semibold">
               {profileError === 'PROFILE_NOT_FOUND'
                 ? isAr
-                  ? 'لم يتم العثور على سجل ملفك الشخصي في قاعدة البيانات بعد. يتم عرض البيانات الأساسية من جلسة الحساب الحالية.'
-                  : 'No saved profile record was found in the database yet. Showing basic details from your current session.'
+                  ? 'لم نتمكن من العثور على بيانات ملفك الشخصي بعد. يتم عرض البيانات الأساسية الحالية.'
+                  : 'We could not find saved profile details yet. Showing your current basic details.'
                 : isAr
-                  ? 'تعذر تحميل بيانات الملف الشخصي كاملة من الخادم. يرجى المحاولة مرة أخرى.'
-                  : 'Could not load your full profile from the server. Please try again.'}
+                  ? 'تعذر تحميل بيانات الملف الشخصي كاملة حالياً. يرجى المحاولة مرة أخرى.'
+                  : 'Could not load your full profile right now. Please try again.'}
             </span>
           </div>
           <button

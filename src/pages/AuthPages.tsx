@@ -1,12 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, CheckCircle2, Loader2, MailCheck, Eye, EyeOff, AlertCircle } from 'lucide-react';
+import { ArrowLeft, ArrowRight, CheckCircle2, Loader2, MailCheck, Eye, EyeOff, AlertCircle } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import {
   getAuthRedirectUrl,
   resolveAuthCallback,
   type AuthCallbackResolution,
 } from '../lib/authCallback';
-import { toUserFriendlyError } from '../lib/errors';
+import { maskEmailAddress, toUserFriendlyError } from '../lib/errors';
 import { useApp } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { BrandMark } from '../components/BrandMark';
@@ -14,27 +14,31 @@ import { BrandMark } from '../components/BrandMark';
 function AuthCardLayout({
   title,
   subtitle,
+  showHeaderBack = true,
   children,
 }: {
   title: string;
   subtitle: string;
+  showHeaderBack?: boolean;
   children: React.ReactNode;
 }) {
-  const { navigate, t } = useApp();
-  const BackIcon = ArrowRight;
+  const { navigate, t, lang } = useApp();
+  const BackIcon = lang === 'ar' ? ArrowRight : ArrowLeft;
 
   return (
     <div className="min-h-[100dvh] flex flex-col bg-[#F6F5F9] dark:bg-[#0D0A14] tp-lattice-bg">
       <div className="tp-hero-wallpaper text-white px-5 pt-6 pb-14">
         <div className="max-w-lg mx-auto">
-          <button
-            type="button"
-            onClick={() => navigate('home', { bypassGate: true })}
-            className="min-h-[40px] inline-flex items-center gap-2 text-xs font-semibold text-white/85 hover:text-white mb-6 cursor-pointer"
-          >
-            <BackIcon className="w-4 h-4" />
-            <span>{t.auth.backToHome}</span>
-          </button>
+          {showHeaderBack && (
+            <button
+              type="button"
+              onClick={() => navigate('home', { bypassGate: true })}
+              className="min-h-[40px] inline-flex items-center gap-2 text-xs font-semibold text-white/85 hover:text-white mb-6 cursor-pointer"
+            >
+              <BackIcon className="w-4 h-4" />
+              <span>{t.auth.backToHome}</span>
+            </button>
+          )}
           <div className="flex items-center gap-3">
             <BrandMark size={48} variant="gold" />
             <div>
@@ -642,12 +646,27 @@ export function ForgotPasswordPage() {
 
 export function VerifyEmailPage() {
   const { t, lang, navigate, showToast } = useApp();
-  const { pendingVerificationEmail, user, isAuthenticated, hasAccountHistory } = useAuth();
-  const canShowGuestBtn = !isAuthenticated && !hasAccountHistory;
+  const {
+    pendingVerificationEmail,
+    user,
+    markHasAccount,
+    refreshProfile,
+    setPendingVerificationEmail,
+  } = useAuth();
   const targetEmail = pendingVerificationEmail || user?.email || '';
+  const maskedEmail = maskEmailAddress(targetEmail);
+  const BackIcon = lang === 'ar' ? ArrowRight : ArrowLeft;
+
+  const [digits, setDigits] = useState<string[]>(['', '', '', '', '', '']);
   const [cooldown, setCooldown] = useState(60);
   const [sending, setSending] = useState(false);
-  const inFlightRef = useRef(false);
+  const [verifying, setVerifying] = useState(false);
+  const [verified, setVerified] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+  const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
+  const verifyInFlightRef = useRef(false);
+  const resendInFlightRef = useRef(false);
+  const redirectTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (cooldown <= 0) return;
@@ -657,9 +676,137 @@ export function VerifyEmailPage() {
     return () => window.clearInterval(timer);
   }, [cooldown]);
 
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current !== null) {
+        window.clearTimeout(redirectTimerRef.current);
+        redirectTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const code = digits.join('');
+
+  const handleDigitChange = (index: number, rawValue: string) => {
+    setErrorMsg('');
+    const clean = rawValue.replace(/\D/g, '');
+    if (!clean) {
+      setDigits((prev) => {
+        const next = [...prev];
+        next[index] = '';
+        return next;
+      });
+      return;
+    }
+
+    // Handle multi-digit paste or autofill into a single input
+    if (clean.length > 1) {
+      const pasted = clean.slice(0, 6).split('');
+      setDigits((prev) => {
+        const next = [...prev];
+        for (let i = 0; i < 6; i++) {
+          next[i] = pasted[i] ?? '';
+        }
+        return next;
+      });
+      const focusIdx = Math.min(pasted.length, 5);
+      inputRefs.current[focusIdx]?.focus();
+      return;
+    }
+
+    setDigits((prev) => {
+      const next = [...prev];
+      next[index] = clean;
+      return next;
+    });
+    if (index < 5) {
+      inputRefs.current[index + 1]?.focus();
+    }
+  };
+
+  const handleKeyDown = (index: number, e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Backspace' && !digits[index] && index > 0) {
+      e.preventDefault();
+      setDigits((prev) => {
+        const next = [...prev];
+        next[index - 1] = '';
+        return next;
+      });
+      inputRefs.current[index - 1]?.focus();
+    } else if (e.key === 'ArrowLeft' && index > 0) {
+      e.preventDefault();
+      inputRefs.current[index - 1]?.focus();
+    } else if (e.key === 'ArrowRight' && index < 5) {
+      e.preventDefault();
+      inputRefs.current[index + 1]?.focus();
+    }
+  };
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+    const pastedDigits = e.clipboardData.getData('text').replace(/\D/g, '').slice(0, 6);
+    if (!pastedDigits) return;
+    e.preventDefault();
+    setErrorMsg('');
+    const chars = pastedDigits.split('');
+    setDigits(() => Array.from({ length: 6 }, (_, i) => chars[i] ?? ''));
+    const focusIdx = Math.min(chars.length, 5);
+    inputRefs.current[focusIdx]?.focus();
+  };
+
+  const handleVerify = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (verifyInFlightRef.current || verified) return;
+    setErrorMsg('');
+
+    if (code.length !== 6) {
+      setErrorMsg(t.auth.incompleteCodeMsg);
+      const firstEmpty = digits.findIndex((d) => !d);
+      inputRefs.current[firstEmpty >= 0 ? firstEmpty : 0]?.focus();
+      return;
+    }
+
+    if (!targetEmail || !supabase) {
+      setErrorMsg(
+        lang === 'ar'
+          ? 'تعذر إتمام التحقق حالياً. يرجى المحاولة مرة أخرى.'
+          : 'Unable to complete verification right now. Please try again.'
+      );
+      return;
+    }
+
+    verifyInFlightRef.current = true;
+    setVerifying(true);
+    try {
+      const { error } = await supabase.auth.verifyOtp({
+        email: targetEmail,
+        token: code,
+        type: 'signup',
+      });
+      if (error) {
+        setErrorMsg(toUserFriendlyError(error, lang));
+        return;
+      }
+
+      setVerified(true);
+      markHasAccount();
+      setPendingVerificationEmail(null);
+      void refreshProfile();
+      showToast(t.auth.verifySuccessMsg, 'success');
+      redirectTimerRef.current = window.setTimeout(() => {
+        navigate('home', { bypassGate: true });
+      }, 1100);
+    } catch (err) {
+      setErrorMsg(toUserFriendlyError(err, lang));
+    } finally {
+      verifyInFlightRef.current = false;
+      setVerifying(false);
+    }
+  };
+
   const handleResend = async () => {
-    if (inFlightRef.current || cooldown > 0 || !targetEmail || !supabase) return;
-    inFlightRef.current = true;
+    if (resendInFlightRef.current || cooldown > 0 || !targetEmail || !supabase || verified) return;
+    setErrorMsg('');
+    resendInFlightRef.current = true;
     setSending(true);
     try {
       const { error } = await supabase.auth.resend({
@@ -668,68 +815,136 @@ export function VerifyEmailPage() {
         options: { emailRedirectTo: getAuthRedirectUrl() },
       });
       if (error) {
-        showToast(toUserFriendlyError(error, lang), 'error');
+        setErrorMsg(toUserFriendlyError(error, lang));
       } else {
         showToast(t.auth.resendSuccessMsg, 'success');
         setCooldown(60);
       }
     } catch (err) {
-      showToast(toUserFriendlyError(err, lang), 'error');
+      setErrorMsg(toUserFriendlyError(err, lang));
     } finally {
-      inFlightRef.current = false;
+      resendInFlightRef.current = false;
       setSending(false);
     }
   };
 
+  const handleBack = () => {
+    if (redirectTimerRef.current !== null) {
+      window.clearTimeout(redirectTimerRef.current);
+      redirectTimerRef.current = null;
+    }
+    navigate('register', { bypassGate: true });
+  };
+
   return (
-    <AuthCardLayout title={t.auth.verifyTitle} subtitle={t.auth.verifySubtitle}>
+    <AuthCardLayout
+      title={t.auth.verifyTitle}
+      subtitle={t.auth.verifySubtitle}
+      showHeaderBack={false}
+    >
       <div className="text-center space-y-5">
-        <div className="w-16 h-16 rounded-2xl bg-[#F3EEFB] dark:bg-[#2A1F42] text-[#4F2987] dark:text-[#E4C981] mx-auto flex items-center justify-center">
-          <MailCheck className="w-8 h-8" />
+        <div
+          className={`w-16 h-16 rounded-2xl mx-auto flex items-center justify-center transition-colors ${
+            verified
+              ? 'bg-[#ECFDF5] dark:bg-[#132E24] text-[#059669] dark:text-[#34D399]'
+              : 'bg-[#F3EEFB] dark:bg-[#2A1F42] text-[#4F2987] dark:text-[#E4C981]'
+          }`}
+        >
+          {verified ? <CheckCircle2 className="w-8 h-8" /> : <MailCheck className="w-8 h-8" />}
         </div>
+
         <div className="space-y-1.5">
-          <p className="text-sm font-semibold text-[#1A1328] dark:text-[#F4EFFB]">
-            {t.auth.accountCreatedMsg}
+          <p className="text-sm font-semibold text-[#1A1328] dark:text-[#F4EFFB] leading-relaxed">
+            {verified ? t.auth.verifySuccessMsg : t.auth.verifyCodeSentMsg}
           </p>
-          {targetEmail && (
-            <p dir="ltr" className="text-xs font-mono-tabular text-[#5C5172] dark:text-[#B8AECB]">
-              {targetEmail}
+          {!verified && maskedEmail && (
+            <p
+              dir="ltr"
+              className="text-xs font-mono-tabular font-semibold text-[#5C5172] dark:text-[#B8AECB]"
+            >
+              {maskedEmail}
             </p>
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={handleResend}
-          disabled={cooldown > 0 || sending || !targetEmail}
-          className="w-full min-h-[48px] rounded-xl bg-[#4F2987] hover:bg-[#3D1F69] disabled:opacity-55 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
-        >
-          {sending && <Loader2 className="w-4 h-4 animate-spin" />}
-          <span>
-            {cooldown > 0
-              ? `${t.auth.resendWait} ${cooldown} ${t.auth.seconds}`
-              : t.auth.resendBtn}
-          </span>
-        </button>
-
-        <div className="flex items-center justify-center gap-5 pt-2 text-xs font-semibold">
-          <button
-            type="button"
-            onClick={() => navigate('login', { bypassGate: true })}
-            className="text-[#4F2987] dark:text-[#E4C981] hover:underline cursor-pointer"
+        {errorMsg && !verified && (
+          <div
+            role="alert"
+            className="rounded-xl bg-[#FDF2F4] dark:bg-[#3A1922] border border-[#F2C7D0] dark:border-[#6A2B3C] px-4 py-3 text-xs font-medium text-[#8C2038] dark:text-[#F8B4C4]"
           >
-            {t.signIn}
-          </button>
-          {canShowGuestBtn && (
+            {errorMsg}
+          </div>
+        )}
+
+        {verified ? (
+          <div
+            role="status"
+            className="rounded-xl bg-[#ECFDF5] dark:bg-[#132E24] border border-[#A7F3D0] dark:border-[#1E5240] px-4 py-3 text-sm font-bold text-[#065F46] dark:text-[#6EE7B7]"
+          >
+            {t.auth.verifySuccessMsg}
+          </div>
+        ) : (
+          <form onSubmit={handleVerify} className="space-y-5">
+            <div dir="ltr" className="grid grid-cols-6 gap-2 sm:gap-2.5 max-w-xs mx-auto">
+              {digits.map((digit, index) => (
+                <input
+                  key={index}
+                  ref={(el) => {
+                    inputRefs.current[index] = el;
+                  }}
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete={index === 0 ? 'one-time-code' : 'off'}
+                  pattern="[0-9]*"
+                  maxLength={6}
+                  aria-label={lang === 'ar' ? `الرقم ${index + 1}` : `Digit ${index + 1}`}
+                  value={digit}
+                  onChange={(e) => handleDigitChange(index, e.target.value)}
+                  onKeyDown={(e) => handleKeyDown(index, e)}
+                  onPaste={handlePaste}
+                  disabled={verifying}
+                  className="w-full h-12 sm:h-14 text-center text-lg sm:text-xl font-extrabold font-mono-tabular rounded-xl bg-[#F8F6FB] dark:bg-[#120D1D] border border-[#DDD5EC] dark:border-[#32264B] text-[#1A1328] dark:text-[#F4EFFB] focus:outline-none focus:border-[#4F2987] dark:focus:border-[#E4C981] focus:ring-2 focus:ring-[#4F2987]/35 dark:focus:ring-[#E4C981]/30 transition-all"
+                />
+              ))}
+            </div>
+
+            <button
+              type="submit"
+              disabled={verifying || code.length !== 6}
+              className="w-full min-h-[48px] rounded-xl bg-[#4F2987] hover:bg-[#3D1F69] disabled:opacity-55 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            >
+              {verifying && <Loader2 className="w-4 h-4 animate-spin" />}
+              <span>{verifying ? t.auth.verifyingCodeBtn : t.auth.verifyCodeBtn}</span>
+            </button>
+          </form>
+        )}
+
+        {!verified && (
+          <div className="space-y-3 pt-1">
             <button
               type="button"
-              onClick={() => navigate('home', { bypassGate: true })}
-              className="text-[#6D6282] dark:text-[#B4A9CA] hover:underline cursor-pointer"
+              onClick={handleResend}
+              disabled={cooldown > 0 || sending || !targetEmail}
+              className="w-full min-h-[44px] rounded-xl border border-[#DDD5EC] dark:border-[#32264B] bg-[#F8F6FB] dark:bg-[#120D1D] hover:border-[#4F2987] dark:hover:border-[#E4C981] disabled:opacity-55 text-[#4F2987] dark:text-[#E4C981] font-semibold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
             >
-              {t.auth.continueAsGuest}
+              {sending && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>
+                {cooldown > 0
+                  ? `${t.auth.resendWait} ${cooldown} ${t.auth.seconds}`
+                  : t.auth.resendBtn}
+              </span>
             </button>
-          )}
-        </div>
+
+            <button
+              type="button"
+              onClick={handleBack}
+              className="w-full min-h-[40px] inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-[#6D6282] dark:text-[#B4A9CA] hover:text-[#4F2987] dark:hover:text-[#E4C981] cursor-pointer transition-colors"
+            >
+              <BackIcon className="w-3.5 h-3.5" />
+              <span>{t.common.back}</span>
+            </button>
+          </div>
+        )}
       </div>
     </AuthCardLayout>
   );
@@ -844,9 +1059,9 @@ export function EmailCallbackPage() {
           <p className="text-sm font-semibold text-[#1A1328] dark:text-[#F4EFFB] leading-relaxed">
             {description}
           </p>
-          {email && (
+          {email && maskEmailAddress(email) && (
             <p dir="ltr" className="text-xs font-mono-tabular text-[#5C5172] dark:text-[#B8AECB]">
-              {email}
+              {maskEmailAddress(email)}
             </p>
           )}
         </div>

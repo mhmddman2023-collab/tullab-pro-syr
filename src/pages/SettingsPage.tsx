@@ -6,13 +6,17 @@ import {
   Camera,
   ChevronLeft,
   FileText,
+  Fingerprint,
   Globe,
   Heart,
   Info,
+  KeyRound,
   Loader2,
+  Lock,
   LogIn,
   LogOut,
   Moon,
+  ScanFace,
   Share2,
   Shield,
   Sun,
@@ -22,6 +26,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
+import { useAppLock } from '../context/AppLockContext';
 import {
   deleteAvatarFile,
   removeAvatar,
@@ -29,6 +34,7 @@ import {
   uploadAvatar,
 } from '../services/dataService';
 import { isValidSafeUrl, toUserFriendlyError } from '../lib/errors';
+import pkg from '../../package.json';
 
 export function SettingsPage() {
   const {
@@ -52,10 +58,26 @@ export function SettingsPage() {
     refreshProfile,
     signOut,
   } = useAuth();
+  const {
+    capabilities: lockCapabilities,
+    hasBiometricEnabled,
+    biometricRequiresReverify,
+    lockNow,
+    enrollBiometric,
+    verifyAccountPassword,
+    changePasscode,
+  } = useAppLock();
   const Chevron = ChevronLeft;
+  const appVersion = pkg.version;
 
   const [avatarBusy, setAvatarBusy] = useState(false);
   const [confirmRemoveAvatar, setConfirmRemoveAvatar] = useState(false);
+  const [lockActionBusy, setLockActionBusy] = useState(false);
+  const [securityPanel, setSecurityPanel] = useState<'none' | 'verify_for_biometric' | 'change_pin'>('none');
+  const [securityPassword, setSecurityPassword] = useState('');
+  const [newPin, setNewPin] = useState('');
+  const [confirmPin, setConfirmPin] = useState('');
+  const [securityError, setSecurityError] = useState('');
   const avatarInputRef = useRef<HTMLInputElement>(null);
 
   const avatarUrl =
@@ -386,8 +408,8 @@ export function SettingsPage() {
               }`}
             >
               <span
-                className={`absolute top-1 w-5 h-5 rounded-full bg-white shadow transition-transform ${
-                  notificationsEnabled ? 'left-1' : 'right-1'
+                className={`absolute top-1 w-5 h-5 rounded-full bg-white shadow transition-all ${
+                  notificationsEnabled ? 'end-1' : 'start-1'
                 }`}
               />
             </button>
@@ -480,6 +502,289 @@ export function SettingsPage() {
           </div>
         </div>
       </section>
+
+      {/* B2. APP LOCK & BIOMETRICS (verified student accounts only) */}
+      {isAuthenticated && isVerifiedMember && (
+        <section className="space-y-3">
+          <h2 className="text-sm font-extrabold text-[#3C3252] dark:text-[#D5CCE6] px-1">
+            {lang === 'ar' ? 'الأمان وقفل التطبيق' : 'Security & App Lock'}
+          </h2>
+          <div className="bg-white dark:bg-[#191327] rounded-3xl p-5 border border-[#E7E2F1] dark:border-[#2C2244] space-y-4 shadow-sm">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-[#F3EEFB] dark:bg-[#2A1F42] text-[#4F2987] dark:text-[#E4C981] flex items-center justify-center shrink-0">
+                  {lockCapabilities.platform === 'ios' ? (
+                    <ScanFace className="w-5 h-5" />
+                  ) : (
+                    <Fingerprint className="w-5 h-5" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <div className="text-sm font-bold text-[#1A1328] dark:text-[#F4EFFB]">
+                    {lang === 'ar' ? 'البصمة ورمز الدخول الشخصي' : 'Biometrics & Passcode'}
+                  </div>
+                  <div className="text-xs text-[#6D6282] dark:text-[#ACA0C3] mt-0.5 leading-relaxed">
+                    {hasBiometricEnabled
+                      ? lang === 'ar'
+                        ? 'مفعّل — يُقفل التطبيق تلقائياً عند مغادرته.'
+                        : 'Active — app locks automatically when leaving.'
+                      : biometricRequiresReverify
+                        ? lang === 'ar'
+                          ? 'تغيّرت بيانات البصمة. يلزم تأكيد كلمة المرور لإعادة تفعيلها.'
+                          : 'Biometric enrollment changed. Verify password to re-enable.'
+                        : lang === 'ar'
+                          ? 'محمي برمز الدخول الشخصي.'
+                          : 'Protected with your personal passcode.'}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={lockNow}
+                className="min-h-[40px] px-3 rounded-xl bg-[#4F2987] hover:bg-[#3D1F69] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+              >
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span>{lang === 'ar' ? 'قفل الآن' : 'Lock Now'}</span>
+              </button>
+
+              {lockCapabilities.available && (!hasBiometricEnabled || biometricRequiresReverify) && (
+                <button
+                  type="button"
+                  disabled={lockActionBusy}
+                  onClick={() => {
+                    setSecurityError('');
+                    setSecurityPassword('');
+                    if (biometricRequiresReverify) {
+                      setSecurityPanel('verify_for_biometric');
+                    } else {
+                      setLockActionBusy(true);
+                      void enrollBiometric()
+                        .then((res) => {
+                          if (res.ok) {
+                            showToast(
+                              lang === 'ar' ? 'تم تفعيل المصادقة البيومترية.' : 'Biometrics enabled.',
+                              'success'
+                            );
+                          } else {
+                            showToast(
+                              lang === 'ar'
+                                ? 'تعذر تفعيل البصمة في هذا المتصفح حالياً.'
+                                : 'Could not enable biometrics in this browser right now.',
+                              'error'
+                            );
+                          }
+                        })
+                        .finally(() => setLockActionBusy(false));
+                    }
+                  }}
+                  className="min-h-[40px] px-3 rounded-xl tp-glass-btn hover:border-[#4F2987] text-[#3D1F69] dark:text-[#E4C981] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60"
+                >
+                  {lockCapabilities.platform === 'ios' ? (
+                    <ScanFace className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <Fingerprint className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span>{lang === 'ar' ? 'تفعيل البصمة' : 'Enable Biometric'}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setSecurityError('');
+                  setSecurityPassword('');
+                  setNewPin('');
+                  setConfirmPin('');
+                  setSecurityPanel((prev) => (prev === 'change_pin' ? 'none' : 'change_pin'));
+                }}
+                className="min-h-[40px] px-3 rounded-xl tp-glass-btn hover:border-[#4F2987] text-[#1A1328] dark:text-[#F4EFFB] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+              >
+                <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                <span>{lang === 'ar' ? 'تغيير رمز الدخول' : 'Change Passcode'}</span>
+              </button>
+            </div>
+
+            {securityPanel === 'verify_for_biometric' && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setSecurityError('');
+                  setLockActionBusy(true);
+                  try {
+                    const check = await verifyAccountPassword(securityPassword);
+                    if (!check.ok) {
+                      setSecurityError(
+                        lang === 'ar' ? 'كلمة المرور غير صحيحة.' : 'Incorrect account password.'
+                      );
+                      return;
+                    }
+                    const res = await enrollBiometric();
+                    if (!res.ok) {
+                      setSecurityError(
+                        lang === 'ar'
+                          ? 'تعذر إعادة تفعيل البصمة حالياً.'
+                          : 'Unable to re-enable biometrics right now.'
+                      );
+                      return;
+                    }
+                    setSecurityPanel('none');
+                    setSecurityPassword('');
+                    showToast(
+                      lang === 'ar' ? 'تم إعادة تفعيل البصمة بنجاح.' : 'Biometrics re-enabled.',
+                      'success'
+                    );
+                  } finally {
+                    setLockActionBusy(false);
+                  }
+                }}
+                className="rounded-2xl bg-[#F8F5FD] dark:bg-[#231A35] border border-[#E5DAF5] dark:border-[#362851] p-4 space-y-3"
+              >
+                <p className="text-xs font-semibold text-[#3F3554] dark:text-[#D0C7E2]">
+                  {lang === 'ar'
+                    ? 'أدخل كلمة مرور حسابك لإعادة تفعيل المصادقة البيومترية:'
+                    : 'Enter your account password to re-enable biometrics:'}
+                </p>
+                <input
+                  type="password"
+                  dir="ltr"
+                  required
+                  value={securityPassword}
+                  onChange={(e) => setSecurityPassword(e.target.value)}
+                  className="w-full min-h-[42px] px-3 rounded-xl bg-white dark:bg-[#140E20] border border-[#DDD5EC] dark:border-[#32264B] text-sm"
+                />
+                {securityError && (
+                  <p className="text-xs font-semibold text-[#B91C47] dark:text-[#FDA4AF]">
+                    {securityError}
+                  </p>
+                )}
+                <div className="flex items-center gap-2">
+                  <button
+                    type="submit"
+                    disabled={lockActionBusy}
+                    className="min-h-[38px] px-4 rounded-xl bg-[#4F2987] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                  >
+                    {lang === 'ar' ? 'تأكيد' : 'Confirm'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSecurityPanel('none')}
+                    className="min-h-[38px] px-4 rounded-xl tp-glass-btn text-xs font-semibold cursor-pointer"
+                  >
+                    {lang === 'ar' ? 'إلغاء' : 'Cancel'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {securityPanel === 'change_pin' && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setSecurityError('');
+                  if (newPin !== confirmPin) {
+                    setSecurityError(
+                      lang === 'ar' ? 'الرمزان غير متطابقين.' : 'Passcodes do not match.'
+                    );
+                    return;
+                  }
+                  setLockActionBusy(true);
+                  try {
+                    const check = await verifyAccountPassword(securityPassword);
+                    if (!check.ok) {
+                      setSecurityError(
+                        lang === 'ar' ? 'كلمة مرور الحساب غير صحيحة.' : 'Incorrect account password.'
+                      );
+                      return;
+                    }
+                    const updated = await changePasscode(newPin);
+                    if (!updated.ok) {
+                      setSecurityError(
+                        lang === 'ar'
+                          ? 'أدخل رمزاً قوياً مكوّناً من 6 أرقام غير متسلسلة أو متكررة.'
+                          : 'Enter a strong 6-digit passcode (not repeated or sequential).'
+                      );
+                      return;
+                    }
+                    setSecurityPanel('none');
+                    setSecurityPassword('');
+                    setNewPin('');
+                    setConfirmPin('');
+                    showToast(
+                      lang === 'ar' ? 'تم تحديث رمز الدخول بنجاح.' : 'Passcode updated.',
+                      'success'
+                    );
+                  } finally {
+                    setLockActionBusy(false);
+                  }
+                }}
+                className="rounded-2xl bg-[#F8F5FD] dark:bg-[#231A35] border border-[#E5DAF5] dark:border-[#362851] p-4 space-y-3"
+              >
+                <div className="space-y-2">
+                  <label className="block text-xs font-semibold text-[#3F3554] dark:text-[#D0C7E2]">
+                    {lang === 'ar' ? 'كلمة مرور الحساب (للتحقق)' : 'Account password (to verify)'}
+                  </label>
+                  <input
+                    type="password"
+                    dir="ltr"
+                    required
+                    value={securityPassword}
+                    onChange={(e) => setSecurityPassword(e.target.value)}
+                    className="w-full min-h-[42px] px-3 rounded-xl bg-white dark:bg-[#140E20] border border-[#DDD5EC] dark:border-[#32264B] text-sm"
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={6}
+                    dir="ltr"
+                    required
+                    value={newPin}
+                    onChange={(e) => setNewPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder={lang === 'ar' ? 'رمز جديد (6 أرقام)' : 'New 6-digit passcode'}
+                    className="w-full min-h-[42px] px-3 rounded-xl bg-white dark:bg-[#140E20] border border-[#DDD5EC] dark:border-[#32264B] text-sm tabular-nums"
+                  />
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={6}
+                    dir="ltr"
+                    required
+                    value={confirmPin}
+                    onChange={(e) => setConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder={lang === 'ar' ? 'تأكيد الرمز' : 'Confirm passcode'}
+                    className="w-full min-h-[42px] px-3 rounded-xl bg-white dark:bg-[#140E20] border border-[#DDD5EC] dark:border-[#32264B] text-sm tabular-nums"
+                  />
+                </div>
+                {securityError && (
+                  <p className="text-xs font-semibold text-[#B91C47] dark:text-[#FDA4AF]">
+                    {securityError}
+                  </p>
+                )}
+                <div className="flex items-center gap-2">
+                  <button
+                    type="submit"
+                    disabled={lockActionBusy}
+                    className="min-h-[38px] px-4 rounded-xl bg-[#4F2987] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                  >
+                    {lang === 'ar' ? 'حفظ الرمز' : 'Save Passcode'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSecurityPanel('none')}
+                    className="min-h-[38px] px-4 rounded-xl tp-glass-btn text-xs font-semibold cursor-pointer"
+                  >
+                    {lang === 'ar' ? 'إلغاء' : 'Cancel'}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </section>
+      )}
 
       {/* C. POINTS & REWARDS */}
       <section className="space-y-3">
@@ -606,6 +911,11 @@ export function SettingsPage() {
           )}
         </div>
       </section>
+
+      {/* Application Version */}
+      <div className="pt-2 pb-1 text-center text-[11px] font-medium text-[#8E82A6] dark:text-[#7E719A] tabular-nums">
+        {lang === 'ar' ? `الإصدار ${appVersion}` : `Version ${appVersion}`}
+      </div>
     </div>
   );
 }

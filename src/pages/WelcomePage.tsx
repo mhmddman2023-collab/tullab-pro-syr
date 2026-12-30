@@ -1,4 +1,4 @@
-import { BookOpen, GraduationCap, Tag, ShieldCheck, ArrowLeft } from 'lucide-react';
+import { BookOpen, GraduationCap, Tag, ShieldCheck, ArrowLeft, ArrowRight } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { BrandMark } from '../components/BrandMark';
@@ -105,7 +105,11 @@ export function WelcomePage() {
                 className="w-full min-h-[50px] px-6 py-3 rounded-xl bg-[#4F2987] hover:bg-[#3D1F69] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
               >
                 <span>{t.startExploring}</span>
-                <ArrowLeft className="w-4 h-4 shrink-0" />
+                {lang === 'ar' ? (
+                  <ArrowLeft className="w-4 h-4 shrink-0" />
+                ) : (
+                  <ArrowRight className="w-4 h-4 shrink-0" />
+                )}
               </button>
             )}
 

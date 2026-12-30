@@ -33,7 +33,9 @@ export type NotificationType =
   | 'offer'
   | 'news'
   | 'reward'
-  | 'complaint';
+  | 'complaint'
+  | 'advertisement'
+  | 'ad';
 
 export type PointTxType =
   | 'quiz_reward'
@@ -48,6 +50,14 @@ export type RouteId =
   | 'home'
   | 'offers'
   | 'directory'
+  | 'category-stores'
+  | 'category-restaurants'
+  | 'category-cafes'
+  | 'category-hotels'
+  | 'category-stationery'
+  | 'category-bookstores'
+  | 'category-institutes'
+  | 'category-services'
   | 'favorites'
   | 'news'
   | 'universities'
@@ -84,6 +94,8 @@ export interface University {
   name_en: string;
   institution_type: 'public_university' | 'virtual_university' | 'higher_institute' | 'private_university' | 'other';
   is_virtual: boolean;
+  image_url?: string | null;
+  location_url?: string | null;
   website_url?: string | null;
   sort_order: number;
 }
@@ -134,6 +146,8 @@ export interface DirectoryOfferRef {
   ends_at: string | null;
 }
 
+export type BusinessOpeningHours = import('../lib/openingHours').BusinessOpeningHours;
+
 export interface Business {
   id: string;
   name_ar: string;
@@ -151,6 +165,7 @@ export interface Business {
   whatsapp_url?: string | null;
   website_url?: string | null;
   social_links?: DirectorySocialLinks | null;
+  opening_hours?: BusinessOpeningHours | string | null;
   display_order?: number;
   featured_offer_id?: string | null;
   latitude: number | null;
@@ -331,6 +346,18 @@ export interface NotificationRecord {
   body_ar: string;
   body_en: string | null;
   action_route: string | null;
+  business_id?: string | null;
+  offer_id?: string | null;
+  university_id?: string | null;
+  destination_type?: string | null;
+  destination_id?: string | null;
+  target_type?: string | null;
+  target_id?: string | null;
+  category?: string | null;
+  maps_url?: string | null;
+  location_url?: string | null;
+  metadata?: Record<string, unknown> | null;
+  data?: Record<string, unknown> | null;
   is_read: boolean;
   created_at: string;
 }

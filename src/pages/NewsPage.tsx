@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
-import { Newspaper, X } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertCircle, Newspaper, RefreshCw, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { supabase } from '../lib/supabase';
 import { fetchPublishedNews } from '../services/dataService';
-import { isValidSafeUrl } from '../lib/errors';
+import { isValidSafeUrl, toUserFriendlyError } from '../lib/errors';
 import type { NewsCategory, NewsItem } from '../types';
 
 const NEWS_CATEGORIES: Array<NewsCategory | 'all'> = [
@@ -20,22 +21,91 @@ export function NewsPage() {
   const [category, setCategory] = useState<NewsCategory | 'all'>('all');
   const [items, setItems] = useState<NewsItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [activeArticle, setActiveArticle] = useState<NewsItem | null>(null);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
-    let active = true;
-    setLoading(true);
-    fetchPublishedNews(category)
-      .then((rows) => {
-        if (active) setItems(rows);
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+    mountedRef.current = true;
     return () => {
-      active = false;
+      mountedRef.current = false;
     };
-  }, [category]);
+  }, []);
+
+  const newsRequestIdRef = useRef(0);
+  const itemsCountRef = useRef(0);
+
+  useEffect(() => {
+    itemsCountRef.current = items.length;
+  }, [items.length]);
+
+  const loadNews = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      const requestId = ++newsRequestIdRef.current;
+      if (!opts?.silent) {
+        setLoading(true);
+        setLoadError(null);
+      }
+      try {
+        const rows = await fetchPublishedNews(category, undefined, { throwOnError: true });
+        if (!mountedRef.current || requestId !== newsRequestIdRef.current) return;
+        if (opts?.silent && rows.length === 0 && itemsCountRef.current > 0) {
+          console.warn('[news-page] silent refresh returned empty; preserving previous items');
+          setLoadError(toUserFriendlyError(new Error('EMPTY_REFRESH_RESULT'), lang));
+          return;
+        }
+        setItems(rows);
+        setLoadError(null);
+      } catch (err) {
+        if (mountedRef.current && requestId === newsRequestIdRef.current) {
+          console.error('[news-page] load failed:', err);
+          setLoadError(toUserFriendlyError(err, lang));
+        }
+      } finally {
+        if (mountedRef.current && !opts?.silent && requestId === newsRequestIdRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [category, lang]
+  );
+
+  useEffect(() => {
+    void loadNews();
+  }, [loadNews]);
+
+  useEffect(() => {
+    const client = supabase;
+    if (!client) return;
+
+    let debounceTimer: number | null = null;
+    const handleChange = () => {
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = null;
+        void loadNews({ silent: true });
+      }, 250);
+    };
+
+    const channel = client
+      .channel('news-page-live')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'news' }, handleChange)
+      .subscribe();
+
+    return () => {
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      void client.removeChannel(channel);
+    };
+  }, [loadNews]);
+
+  useEffect(() => {
+    if (!activeArticle) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setActiveArticle(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeArticle]);
 
   return (
     <div className="space-y-6 animate-fade-up">
@@ -63,6 +133,22 @@ export function NewsPage() {
         ))}
       </div>
 
+      {loadError && items.length > 0 && (
+        <div className="rounded-2xl bg-[#FDF2F4] dark:bg-[#3A1622] border border-[#F5CBD4] dark:border-[#5C2333] p-3.5 flex items-center justify-between gap-3 text-xs text-[#9F1239] dark:text-[#FDA4AF]">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{loadError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadNews()}
+            className="font-bold underline shrink-0 cursor-pointer"
+          >
+            {t.common.retry}
+          </button>
+        </div>
+      )}
+
       {loading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {[1, 2].map((i) => (
@@ -71,6 +157,26 @@ export function NewsPage() {
               className="h-44 rounded-3xl bg-white dark:bg-[#191327] border border-[#E7E2F1] dark:border-[#2C2244] animate-pulse"
             />
           ))}
+        </div>
+      ) : loadError && items.length === 0 ? (
+        <div className="bg-white dark:bg-[#191327] rounded-3xl p-8 sm:p-10 border border-[#F5CBD4] dark:border-[#5C2333] text-center space-y-3">
+          <div className="w-12 h-12 rounded-2xl bg-[#FDF2F4] dark:bg-[#3A1622] text-[#B91C47] dark:text-[#FDA4AF] mx-auto flex items-center justify-center">
+            <AlertCircle className="w-6 h-6" />
+          </div>
+          <h2 className="text-base font-bold text-[#1A1328] dark:text-[#F4EFFB]">
+            {lang === 'ar' ? 'تعذر تحميل الأخبار حالياً' : 'Unable to load news right now'}
+          </h2>
+          <p className="text-xs sm:text-sm text-[#5C5172] dark:text-[#B8AECB] max-w-md mx-auto">
+            {loadError}
+          </p>
+          <button
+            type="button"
+            onClick={() => void loadNews()}
+            className="min-h-[42px] px-5 rounded-xl bg-[#4F2987] hover:bg-[#3D1F69] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>{t.common.retry}</span>
+          </button>
         </div>
       ) : items.length === 0 ? (
         <div className="bg-white dark:bg-[#191327] rounded-3xl p-10 border border-[#E7E2F1] dark:border-[#2C2244] text-center space-y-3">
@@ -95,7 +201,7 @@ export function NewsPage() {
                 {item.cover_image_url && isValidSafeUrl(item.cover_image_url) && (
                   <img
                     src={item.cover_image_url}
-                    alt={item.title_ar}
+                    alt={lang === 'ar' ? item.title_ar : item.title_en || item.title_ar}
                     referrerPolicy="no-referrer"
                     className="w-full h-full object-cover"
                   />
@@ -115,7 +221,7 @@ export function NewsPage() {
                   <p className="text-xs text-[#5C5172] dark:text-[#B8AECB] line-clamp-3 leading-relaxed">
                     {lang === 'ar'
                       ? item.summary_ar || item.content_ar
-                      : item.summary_en || item.summary_ar || item.content_ar}
+                      : item.summary_en || item.content_en || item.summary_ar || item.content_ar}
                   </p>
                 </div>
                 <button
@@ -133,6 +239,8 @@ export function NewsPage() {
 
       {activeArticle && (
         <div
+          role="dialog"
+          aria-modal="true"
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#140B24]/60 backdrop-blur-sm p-0 sm:p-4"
           onClick={() => setActiveArticle(null)}
         >

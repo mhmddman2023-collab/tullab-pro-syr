@@ -1,10 +1,10 @@
-import { ArrowRight } from 'lucide-react';
+import { ArrowLeft, ArrowRight } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { BrandMark } from '../components/BrandMark';
 
 export function AboutPage() {
   const { lang, navigate, t } = useApp();
-  const BackIcon = ArrowRight;
+  const BackIcon = lang === 'ar' ? ArrowRight : ArrowLeft;
 
   return (
     <div className="space-y-6 animate-fade-up">
@@ -51,7 +51,7 @@ export function AboutPage() {
 
 export function PrivacyPage() {
   const { lang, navigate, t } = useApp();
-  const BackIcon = ArrowRight;
+  const BackIcon = lang === 'ar' ? ArrowRight : ArrowLeft;
 
   return (
     <div className="space-y-6 animate-fade-up">
@@ -92,7 +92,7 @@ export function PrivacyPage() {
 
 export function TermsPage() {
   const { lang, navigate, t } = useApp();
-  const BackIcon = ArrowRight;
+  const BackIcon = lang === 'ar' ? ArrowRight : ArrowLeft;
 
   return (
     <div className="space-y-6 animate-fade-up">
@@ -117,8 +117,8 @@ export function TermsPage() {
           </p>
           <p>
             {lang === 'ar'
-              ? 'تُحتسب نقاط المكافآت والإحالات تلقائياً عبر الخادم فقط وفق شروط الاستخدام، ويُحظر أي تلاعب أو إنشاء حسابات وهمية.'
-              : 'Reward and referral points are calculated strictly server-side. Any abuse or creation of fraudulent accounts is prohibited.'}
+              ? 'تُحتسب نقاط المكافآت والإحالات تلقائياً وفق شروط الاستخدام، ويُحظر أي تلاعب أو إنشاء حسابات وهمية.'
+              : 'Reward and referral points are calculated automatically under our terms of use. Any abuse or creation of fraudulent accounts is prohibited.'}
           </p>
           <p>
             {lang === 'ar'
@@ -133,7 +133,7 @@ export function TermsPage() {
 
 export function UserGuidePage() {
   const { lang, navigate, t } = useApp();
-  const BackIcon = ArrowRight;
+  const BackIcon = lang === 'ar' ? ArrowRight : ArrowLeft;
 
   const steps =
     lang === 'ar'

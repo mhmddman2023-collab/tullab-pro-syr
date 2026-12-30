@@ -470,8 +470,8 @@ export async function executeAssistantSearch(
     if (matched.length === 0) {
       const reply =
         lang === 'ar'
-          ? 'لم أجد جامعات مطابقة لبحثك حالياً في قاعدة البيانات.'
-          : 'No matching universities were found in the database right now.';
+          ? 'لم أجد جامعات مطابقة لبحثك حالياً.'
+          : 'No matching universities were found right now.';
       return {
         status: 'empty',
         domain: 'universities',
@@ -544,8 +544,8 @@ export async function executeAssistantSearch(
   if (!isBackendConfigured) {
     const reply =
       lang === 'ar'
-        ? 'قاعدة البيانات غير متصلة حالياً، لذلك لا يمكن جلب السجلات المباشرة في الوقت الحالي.'
-        : 'The database is currently disconnected, so live records cannot be loaded right now.';
+        ? 'هذه الخدمة غير متاحة حالياً، لذلك لا يمكن جلب السجلات المباشرة في الوقت الحالي.'
+        : 'This service is currently unavailable, so live records cannot be loaded right now.';
     const route: RouteId =
       req.domain === 'offers' ? 'offers' : req.domain === 'news' ? 'news' : 'directory';
     const routeLabel =
@@ -664,8 +664,8 @@ export async function executeAssistantSearch(
     } catch {
       const reply =
         lang === 'ar'
-          ? 'تعذر جلب العروض حالياً من قاعدة البيانات. يرجى المحاولة مجدداً أو فتح قسم العروض.'
-          : 'Could not load offers from the database right now. Please try again or open Offers.';
+          ? 'تعذر جلب العروض حالياً. يرجى المحاولة مجدداً أو فتح قسم العروض.'
+          : 'Could not load offers right now. Please try again or open Offers.';
       return {
         status: 'error',
         domain: 'offers',
@@ -684,7 +684,7 @@ export async function executeAssistantSearch(
   if (req.domain === 'news') {
     const routeLabel = lang === 'ar' ? 'فتح الأخبار' : 'Open News';
     try {
-      const rows = await fetchPublishedNews('all', 20);
+      const rows = await fetchPublishedNews('all', 20, { throwOnError: true });
       const matched = rows.filter((n) =>
         matchesSearchTerm(req.searchTerm, [n.title_ar, n.title_en, n.summary_ar, n.summary_en])
       );
@@ -760,7 +760,8 @@ export async function executeAssistantSearch(
       throwOnError: true,
     });
 
-    const matched = listings.filter((item) => {
+    const activeListings = listings.filter((item) => item.is_active === true);
+    const matched = activeListings.filter((item) => {
       if (req.categories.length > 1 && !req.categories.includes(item.category)) {
         return false;
       }
@@ -782,8 +783,8 @@ export async function executeAssistantSearch(
         req.categories.length > 0 ? ` (${formatCategorySummary(req.categories, lang)})` : '';
       const reply =
         lang === 'ar'
-          ? `لا توجد جهات مفعّلة ومعتمدة مطابقة لبحثك${catText} حالياً في دليل الطالب.`
-          : `No active verified listings match your search${catText} in the Student Directory right now.`;
+          ? `لا توجد جهات مفعّلة مطابقة لبحثك${catText} حالياً في دليل الطالب.`
+          : `No active listings match your search${catText} in the Student Directory right now.`;
       return {
         status: 'empty',
         domain: 'directory',
@@ -806,6 +807,13 @@ export async function executeAssistantSearch(
       const addr = (lang === 'ar' ? item.address_ar : item.address_en || item.address_ar) || '';
       const loc = [govName, addr].filter(Boolean).join(' · ');
       const topOffer = item.linkedOffers?.[0];
+      const isTest = item.name_ar?.includes('تجربة');
+      const statusBadge = isTest
+        ? lang === 'ar'
+          ? 'تجربة'
+          : 'Test'
+        : undefined;
+      const badgeParts = [topOffer?.discount_label, statusBadge].filter(Boolean);
       return {
         id: item.id,
         kind: 'business',
@@ -814,7 +822,7 @@ export async function executeAssistantSearch(
         description: (lang === 'ar' ? item.description_ar : item.description_en || item.description_ar)?.slice(0, 110) || undefined,
         location: loc || undefined,
         imageUrl: safeImage(item.cover_image_url || item.logo_url),
-        badge: topOffer?.discount_label,
+        badge: badgeParts.length > 0 ? badgeParts.join(' · ') : undefined,
         route: 'directory',
         routeLabel: lang === 'ar' ? 'عرض التفاصيل' : 'View Details',
         directoryCategory: item.category,
@@ -829,8 +837,8 @@ export async function executeAssistantSearch(
       req.categories.length > 0 ? ` (${formatCategorySummary(req.categories, lang)})` : '';
     const reply =
       lang === 'ar'
-        ? `وجدت ${matched.length} جهة معتمدة${catText}${req.governorateName ? ` في ${req.governorateName}` : ''}. أبرزها: ${sampleNames}.`
-        : `Found ${matched.length} verified listings${catText}${req.governorateName ? ` in ${req.governorateName}` : ''}. Top results: ${sampleNames}.`;
+        ? `وجدت ${matched.length} جهة مفعّلة${catText}${req.governorateName ? ` في ${req.governorateName}` : ''}. أبرزها: ${sampleNames}.`
+        : `Found ${matched.length} active listings${catText}${req.governorateName ? ` in ${req.governorateName}` : ''}. Top results: ${sampleNames}.`;
 
     return {
       status: 'ok',
@@ -846,7 +854,7 @@ export async function executeAssistantSearch(
   } catch {
     const reply =
       lang === 'ar'
-        ? 'تعذر البحث في دليل الطالب حالياً من قاعدة البيانات. يرجى المحاولة مجدداً أو فتح الدليل.'
+        ? 'تعذر البحث في دليل الطالب حالياً. يرجى المحاولة مجدداً أو فتح الدليل.'
         : 'Could not search the Student Directory right now. Please try again or open the directory.';
     return {
       status: 'error',

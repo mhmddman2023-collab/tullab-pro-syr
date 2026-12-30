@@ -1,5 +1,5 @@
 import { supabase } from '../lib/supabase';
-import { ApiError } from '../lib/errors';
+import { ApiError, resolveBusinessMapsUrl, stripInvisibleUrlChars } from '../lib/errors';
 import {
   SYRIAN_GOVERNORATES,
   SYRIAN_UNIVERSITIES,
@@ -34,65 +34,225 @@ type ReferenceDataPayload = {
   governorates: Governorate[];
   universities: University[];
   faculties: Faculty[];
+  hasError?: boolean;
 };
 
-let referenceDataCache: ReferenceDataPayload | null = null;
+const REFERENCE_CACHE_TTL_MS = 60_000;
+let referenceDataCache: { data: ReferenceDataPayload; expiresAt: number } | null = null;
 let referenceDataInFlight: Promise<ReferenceDataPayload> | null = null;
+let referenceDataCacheVersion = 0;
+let lastGoodGovernorates: Governorate[] | null = null;
+let lastGoodUniversities: University[] | null = null;
+let lastGoodFaculties: Faculty[] | null = null;
 
-export async function fetchReferenceData(): Promise<ReferenceDataPayload> {
-  if (referenceDataCache) return referenceDataCache;
-  if (referenceDataInFlight) return referenceDataInFlight;
+export function clearReferenceDataCache(): void {
+  // Mark stale instead of discarding so a failed refresh never wipes previously loaded live data.
+  if (referenceDataCache) {
+    referenceDataCache = { data: referenceDataCache.data, expiresAt: 0 };
+  }
+}
+
+const UNIVERSITY_SELECT_WITH_MEDIA = '*, image_url, location_url, website_url';
+const UNIVERSITY_SELECT_BASE = '*';
+const UNIVERSITY_IMAGES_BUCKET = 'university-images';
+
+function resolveUniversityImageUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = stripInvisibleUrlChars(raw);
+  if (!trimmed) return null;
+  if (/^https?:\/\//i.test(trimmed) || trimmed.startsWith('/')) {
+    return trimmed;
+  }
+  // Resolve relative object paths saved from the public `university-images` bucket
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) && !/\s/.test(trimmed) && supabase) {
+    const cleanPath = trimmed.replace(/^\/+/, '').replace(/^university-images\/+/, '');
+    if (cleanPath && !cleanPath.includes('..')) {
+      const { data } = supabase.storage.from(UNIVERSITY_IMAGES_BUCKET).getPublicUrl(cleanPath);
+      if (data?.publicUrl) return data.publicUrl;
+    }
+  }
+  return null;
+}
+
+export function normalizeUniversityRow(raw: Record<string, unknown>): University {
+  const cleanOptionalString = (value: unknown): string | null => {
+    if (typeof value !== 'string') return null;
+    const cleaned = stripInvisibleUrlChars(value);
+    return cleaned || null;
+  };
+
+  return {
+    ...(raw as unknown as University),
+    image_url: resolveUniversityImageUrl(raw.image_url),
+    location_url: cleanOptionalString(raw.location_url),
+    website_url: cleanOptionalString(raw.website_url),
+  };
+}
+
+function isMissingUniversityMediaColumnError(
+  error: { code?: string; message?: string } | null | undefined
+): boolean {
+  if (!error) return false;
+  return (
+    isMissingColumnError(error) &&
+    /(image_url|location_url|website_url)/i.test(error.message || '')
+  );
+}
+
+export async function fetchReferenceData(options?: {
+  forceRefresh?: boolean;
+}): Promise<ReferenceDataPayload> {
+  if (!options?.forceRefresh && referenceDataCache && referenceDataCache.expiresAt > Date.now()) {
+    return referenceDataCache.data;
+  }
+  if (!options?.forceRefresh && referenceDataInFlight) return referenceDataInFlight;
 
   if (!supabase) {
-    referenceDataCache = {
-      governorates: SYRIAN_GOVERNORATES,
-      universities: SYRIAN_UNIVERSITIES,
-      faculties: DEFAULT_FACULTIES,
+    return {
+      governorates: lastGoodGovernorates ?? SYRIAN_GOVERNORATES,
+      universities: lastGoodUniversities ?? SYRIAN_UNIVERSITIES,
+      faculties: lastGoodFaculties ?? DEFAULT_FACULTIES,
+      hasError: false,
     };
-    return referenceDataCache;
   }
 
-  referenceDataInFlight = (async () => {
+  const shouldTrackInFlight = !options?.forceRefresh;
+  const requestVersion = ++referenceDataCacheVersion;
+  const loader = (async (): Promise<ReferenceDataPayload> => {
     try {
+      const fetchUniversitiesQuery = async () => {
+        const res = await supabase!
+          .from('universities')
+          .select(UNIVERSITY_SELECT_WITH_MEDIA)
+          .eq('is_active', true)
+          .order('sort_order');
+        if (res.error && isMissingUniversityMediaColumnError(res.error)) {
+          return supabase!
+            .from('universities')
+            .select(UNIVERSITY_SELECT_BASE)
+            .eq('is_active', true)
+            .order('sort_order');
+        }
+        return res;
+      };
+
       const [govRes, uniRes, facRes] = await Promise.all([
         supabase.from('governorates').select('*').eq('is_active', true).order('sort_order'),
-        supabase.from('universities').select('*').eq('is_active', true).order('sort_order'),
+        fetchUniversitiesQuery(),
         supabase.from('faculties').select('*').eq('is_active', true),
       ]);
 
+      const normalizedUniversities =
+        !uniRes.error && Array.isArray(uniRes.data)
+          ? (uniRes.data as unknown as Record<string, unknown>[]).map(normalizeUniversityRow)
+          : null;
+
+      const nullPayload = Boolean(
+        (!govRes.error && !govRes.data) ||
+          (!uniRes.error && !uniRes.data) ||
+          (!facRes.error && !facRes.data)
+      );
+      const unexpectedEmpty = Boolean(
+        (!govRes.error && govRes.data?.length === 0 && lastGoodGovernorates && lastGoodGovernorates.length > 0) ||
+          (!uniRes.error && uniRes.data?.length === 0 && lastGoodUniversities && lastGoodUniversities.length > 0) ||
+          (!facRes.error && facRes.data?.length === 0 && lastGoodFaculties && lastGoodFaculties.length > 0)
+      );
+      const hasError = Boolean(
+        govRes.error || uniRes.error || facRes.error || nullPayload || unexpectedEmpty
+      );
+
+      if (hasError) {
+        console.error('[reference-data] refresh issue:', {
+          nullPayload,
+          unexpectedEmpty,
+          governorates: govRes.error && {
+            code: govRes.error.code,
+            message: govRes.error.message,
+            hint: govRes.error.hint,
+          },
+          universities: uniRes.error && {
+            code: uniRes.error.code,
+            message: uniRes.error.message,
+            hint: uniRes.error.hint,
+          },
+          faculties: facRes.error && {
+            code: facRes.error.code,
+            message: facRes.error.message,
+            hint: facRes.error.hint,
+          },
+        });
+      }
+
+      if (!govRes.error && govRes.data && govRes.data.length > 0) {
+        lastGoodGovernorates = govRes.data as Governorate[];
+      }
+      if (normalizedUniversities && normalizedUniversities.length > 0) {
+        lastGoodUniversities = normalizedUniversities;
+      }
+      if (!facRes.error && facRes.data && facRes.data.length > 0) {
+        lastGoodFaculties = facRes.data as Faculty[];
+      }
+
       const payload: ReferenceDataPayload = {
         governorates:
-          govRes.data && govRes.data.length > 0 ? (govRes.data as Governorate[]) : SYRIAN_GOVERNORATES,
+          !govRes.error && govRes.data && govRes.data.length > 0
+            ? (govRes.data as Governorate[])
+            : (lastGoodGovernorates ?? SYRIAN_GOVERNORATES),
         universities:
-          uniRes.data && uniRes.data.length > 0 ? (uniRes.data as University[]) : SYRIAN_UNIVERSITIES,
+          normalizedUniversities && normalizedUniversities.length > 0
+            ? normalizedUniversities
+            : (lastGoodUniversities ?? SYRIAN_UNIVERSITIES),
         faculties:
-          facRes.data && facRes.data.length > 0 ? (facRes.data as Faculty[]) : DEFAULT_FACULTIES,
+          !facRes.error && facRes.data && facRes.data.length > 0
+            ? (facRes.data as Faculty[])
+            : (lastGoodFaculties ?? DEFAULT_FACULTIES),
+        hasError,
       };
-      referenceDataCache = payload;
+      // Only cache successful latest live responses so stale or errored payloads never win.
+      if (!hasError && requestVersion === referenceDataCacheVersion) {
+        referenceDataCache = { data: payload, expiresAt: Date.now() + REFERENCE_CACHE_TTL_MS };
+      }
       return payload;
-    } catch {
+    } catch (err) {
+      console.error('[reference-data] unexpected failure:', err);
       return {
-        governorates: SYRIAN_GOVERNORATES,
-        universities: SYRIAN_UNIVERSITIES,
-        faculties: DEFAULT_FACULTIES,
+        governorates: lastGoodGovernorates ?? SYRIAN_GOVERNORATES,
+        universities: lastGoodUniversities ?? SYRIAN_UNIVERSITIES,
+        faculties: lastGoodFaculties ?? DEFAULT_FACULTIES,
+        hasError: true,
       };
     } finally {
-      referenceDataInFlight = null;
+      if (shouldTrackInFlight && requestVersion === referenceDataCacheVersion) {
+        referenceDataInFlight = null;
+      }
     }
   })();
 
-  return referenceDataInFlight;
+  if (shouldTrackInFlight) {
+    referenceDataInFlight = loader;
+  }
+  return loader;
 }
 
 const OFFERS_CACHE_TTL_MS = 30_000;
 const offersCache = new Map<string, { data: Offer[]; expiresAt: number }>();
 const offersInFlight = new Map<string, Promise<Offer[]>>();
+const offersCacheVersion = new Map<string, number>();
+
+export function clearOffersCache(): void {
+  // Expire entries without deleting data so transient errors can fall back to last good snapshot.
+  for (const [key, entry] of offersCache.entries()) {
+    offersCache.set(key, { data: entry.data, expiresAt: 0 });
+  }
+}
 
 export async function fetchApprovedOffers(filters?: {
   category?: OfferCategory | 'all';
   governorateId?: string | 'all';
   featuredOnly?: boolean;
   throwOnError?: boolean;
+  forceRefresh?: boolean;
+  preserveOnEmpty?: boolean;
 }): Promise<Offer[]> {
   if (!supabase) {
     if (filters?.throwOnError) throw new Error('BACKEND_UNAVAILABLE');
@@ -101,56 +261,101 @@ export async function fetchApprovedOffers(filters?: {
 
   const cacheKey = `${filters?.category || 'all'}|${filters?.governorateId || 'all'}|${filters?.featuredOnly ? '1' : '0'}`;
   const cached = offersCache.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.data;
+  if (!filters?.forceRefresh) {
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.data;
+    }
+    const existing = offersInFlight.get(cacheKey);
+    if (existing) return existing;
   }
-  const existing = offersInFlight.get(cacheKey);
-  if (existing) return existing;
 
+  const shouldTrackInFlight = !filters?.forceRefresh;
+  const requestVersion = (offersCacheVersion.get(cacheKey) ?? 0) + 1;
+  offersCacheVersion.set(cacheKey, requestVersion);
   const promise = (async () => {
     try {
-      let query = supabase
-        .from('offers')
-        .select(
+      const nowIso = new Date().toISOString();
+      const buildQuery = (withOpeningHours: boolean) => {
+        const businessSelect = withOpeningHours
+          ? 'business:businesses!offers_business_id_fkey(*, opening_hours)'
+          : 'business:businesses!offers_business_id_fkey(*)';
+        let query = supabase!
+          .from('offers')
+          .select(
+            `
+            *,
+            ${businessSelect},
+            governorate:governorates(*)
           `
-          *,
-          business:businesses(*),
-          governorate:governorates(*)
-        `
-        )
-        .eq('status', 'approved')
-        .order('is_featured', { ascending: false })
-        .order('created_at', { ascending: false });
+          )
+          .eq('status', 'approved')
+          .or(`ends_at.is.null,ends_at.gt.${nowIso}`)
+          .order('is_featured', { ascending: false })
+          .order('created_at', { ascending: false });
 
-      if (filters?.category && filters.category !== 'all') {
-        query = query.eq('category', filters.category);
-      }
-      if (filters?.governorateId && filters.governorateId !== 'all') {
-        query = query.eq('governorate_id', filters.governorateId);
-      }
-      if (filters?.featuredOnly) {
-        query = query.eq('is_featured', true).limit(6);
-      }
+        if (filters?.category && filters.category !== 'all') {
+          query = query.eq('category', filters.category);
+        }
+        if (filters?.governorateId && filters.governorateId !== 'all') {
+          query = query.eq('governorate_id', filters.governorateId);
+        }
+        if (filters?.featuredOnly) {
+          query = query.eq('is_featured', true).limit(6);
+        }
+        return query;
+      };
 
-      const { data, error } = await query;
+      let { data, error } = await buildQuery(true);
+      if (error && isMissingOpeningHoursColumnError(error)) {
+        ({ data, error } = await buildQuery(false));
+      }
       if (error) {
+        console.error('[offers] query failed:', {
+          code: error.code,
+          message: error.message,
+          hint: error.hint,
+          details: error.details,
+        });
         if (filters?.throwOnError) throw error;
-        return [];
+        return cached?.data ?? [];
       }
-      if (!data) return [];
+      if (!data) {
+        console.error('[offers] unexpected null response for cacheKey:', cacheKey);
+        if (filters?.throwOnError) throw new Error('EMPTY_NULL_RESPONSE');
+        return cached?.data ?? [];
+      }
 
       const now = Date.now();
       const filtered = (data as Offer[]).filter(
         (o) => !o.ends_at || new Date(o.ends_at).getTime() >= now
       );
-      offersCache.set(cacheKey, { data: filtered, expiresAt: now + OFFERS_CACHE_TTL_MS });
+      if (
+        filters?.preserveOnEmpty &&
+        filtered.length === 0 &&
+        cached &&
+        cached.data.length > 0
+      ) {
+        console.warn('[offers] refresh returned empty while valid cached offers exist; preserving previous data', {
+          cacheKey,
+          previousCount: cached.data.length,
+        });
+        if (filters?.throwOnError) throw new Error('EMPTY_REFRESH_RESULT');
+        return cached.data;
+      }
+      if (requestVersion === offersCacheVersion.get(cacheKey)) {
+        offersCache.set(cacheKey, { data: filtered, expiresAt: now + OFFERS_CACHE_TTL_MS });
+      }
       return filtered;
     } finally {
-      offersInFlight.delete(cacheKey);
+      if (shouldTrackInFlight && requestVersion === offersCacheVersion.get(cacheKey)) {
+        offersInFlight.delete(cacheKey);
+      }
     }
   })();
 
-  offersInFlight.set(cacheKey, promise);
+  if (shouldTrackInFlight) {
+    offersInFlight.set(cacheKey, promise);
+  }
   return promise;
 }
 
@@ -164,27 +369,62 @@ export async function fetchFavoriteOfferIds(userId: string): Promise<string[]> {
   return data.map((row: { offer_id: string }) => row.offer_id);
 }
 
-export async function fetchFavoriteOffers(userId: string): Promise<Offer[]> {
-  if (!supabase) return [];
-  const { data, error } = await supabase
-    .from('favorite_offers')
-    .select(
+export async function fetchFavoriteOffers(
+  userId: string,
+  options?: { throwOnError?: boolean }
+): Promise<Offer[]> {
+  if (!supabase) {
+    if (options?.throwOnError) throw new Error('BACKEND_UNAVAILABLE');
+    return [];
+  }
+  const buildFavoritesQuery = (withOpeningHours: boolean) => {
+    const businessSelect = withOpeningHours
+      ? 'business:businesses!offers_business_id_fkey(*, opening_hours)'
+      : 'business:businesses!offers_business_id_fkey(*)';
+    return supabase!
+      .from('favorite_offers')
+      .select(
+        `
+        offer_id,
+        offer:offers(
+          *,
+          ${businessSelect},
+          governorate:governorates(*)
+        )
       `
-      offer_id,
-      offer:offers(
-        *,
-        business:businesses(*),
-        governorate:governorates(*)
       )
-    `
-    )
-    .eq('user_id', userId)
-    .order('created_at', { ascending: false });
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false });
+  };
 
-  if (error || !data) return [];
+  let { data, error } = await buildFavoritesQuery(true);
+  if (error && isMissingOpeningHoursColumnError(error)) {
+    ({ data, error } = await buildFavoritesQuery(false));
+  }
+
+  if (error) {
+    console.error('[favorites] query failed:', {
+      code: error.code,
+      message: error.message,
+      hint: error.hint,
+      details: error.details,
+    });
+    if (options?.throwOnError) throw error;
+    return [];
+  }
+  if (!data) {
+    console.error('[favorites] unexpected null response');
+    if (options?.throwOnError) throw new Error('EMPTY_NULL_RESPONSE');
+    return [];
+  }
+  const now = Date.now();
   const offers: Offer[] = [];
   for (const row of data as unknown as Array<{ offer: Offer | null }>) {
-    if (row.offer && row.offer.status === 'approved') {
+    if (
+      row.offer &&
+      row.offer.status === 'approved' &&
+      (!row.offer.ends_at || new Date(row.offer.ends_at).getTime() >= now)
+    ) {
       offers.push(row.offer);
     }
   }
@@ -214,29 +454,88 @@ export async function toggleFavoriteOffer(
   }
 }
 
-export async function fetchPublishedNews(category?: NewsCategory | 'all', limit?: number): Promise<NewsItem[]> {
-  if (!supabase) return [];
-  let query = supabase
-    .from('news')
-    .select('*')
-    .eq('is_published', true)
-    .order('published_at', { ascending: false })
-    .order('created_at', { ascending: false });
+const NEWS_CACHE_TTL_MS = 30_000;
+const newsCache = new Map<string, { data: NewsItem[]; expiresAt: number }>();
+const newsInFlight = new Map<string, Promise<NewsItem[]>>();
 
-  if (category && category !== 'all') {
-    query = query.eq('category', category);
+export function clearNewsCache(): void {
+  for (const [key, entry] of newsCache.entries()) {
+    newsCache.set(key, { data: entry.data, expiresAt: 0 });
   }
-  if (limit) {
-    query = query.limit(limit);
-  }
-
-  const { data, error } = await query;
-  if (error || !data) return [];
-  return data as NewsItem[];
 }
 
-export async function fetchNotifications(userId?: string): Promise<NotificationRecord[]> {
-  if (!supabase) return [];
+export async function fetchPublishedNews(
+  category?: NewsCategory | 'all',
+  limit?: number,
+  options?: { throwOnError?: boolean; forceRefresh?: boolean }
+): Promise<NewsItem[]> {
+  if (!supabase) {
+    if (options?.throwOnError) throw new Error('BACKEND_UNAVAILABLE');
+    return [];
+  }
+
+  const cacheKey = `${category || 'all'}|${limit || 'all'}`;
+  const cached = newsCache.get(cacheKey);
+  if (!options?.forceRefresh) {
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.data;
+    }
+    const existing = newsInFlight.get(cacheKey);
+    if (existing) return existing;
+  }
+
+  const promise = (async () => {
+    let query = supabase
+      .from('news')
+      .select('*')
+      .eq('is_published', true)
+      .order('published_at', { ascending: false, nullsFirst: false })
+      .order('created_at', { ascending: false });
+
+    if (category && category !== 'all') {
+      query = query.eq('category', category);
+    }
+    if (limit) {
+      query = query.limit(limit);
+    }
+
+    const { data, error } = await query;
+    if (error) {
+      console.error('[news] query failed:', {
+        code: error.code,
+        message: error.message,
+        hint: error.hint,
+        details: error.details,
+      });
+      if (options?.throwOnError) throw error;
+      return cached?.data ?? [];
+    }
+    if (!data) {
+      console.error('[news] unexpected null response');
+      if (options?.throwOnError) throw new Error('EMPTY_NULL_RESPONSE');
+      return cached?.data ?? [];
+    }
+    const rows = data as NewsItem[];
+    newsCache.set(cacheKey, { data: rows, expiresAt: Date.now() + NEWS_CACHE_TTL_MS });
+    return rows;
+  })().finally(() => {
+    newsInFlight.delete(cacheKey);
+  });
+
+  if (!options?.forceRefresh) {
+    newsInFlight.set(cacheKey, promise);
+  }
+  return promise;
+}
+
+export async function fetchNotifications(
+  userId?: string,
+  options?: { throwOnError?: boolean }
+): Promise<NotificationRecord[]> {
+  if (!supabase) {
+    if (options?.throwOnError) throw new Error('BACKEND_UNAVAILABLE');
+    return [];
+  }
   const query = userId
     ? supabase
         .from('notifications')
@@ -252,17 +551,32 @@ export async function fetchNotifications(userId?: string): Promise<NotificationR
         .limit(20);
 
   const { data, error } = await query;
-  if (error || !data) return [];
+  if (error) {
+    console.error('[notifications] query failed:', {
+      code: error.code,
+      message: error.message,
+      hint: error.hint,
+      details: error.details,
+    });
+    if (options?.throwOnError) throw error;
+    return [];
+  }
+  if (!data) {
+    console.error('[notifications] unexpected null response');
+    if (options?.throwOnError) throw new Error('EMPTY_NULL_RESPONSE');
+    return [];
+  }
   return data as NotificationRecord[];
 }
 
 export async function markNotificationAsRead(notificationId: string, userId: string): Promise<void> {
   if (!supabase) return;
-  await supabase
+  const { error } = await supabase
     .from('notifications')
     .update({ is_read: true })
     .eq('id', notificationId)
     .eq('user_id', userId);
+  if (error) throw error;
 }
 
 export async function updateUserProfile(
@@ -821,10 +1135,11 @@ export async function saveSummaryOnlyToDB(params: {
 
   if (sumErr || !summaryRow) throw sumErr || new Error('Failed to save summary');
 
-  await supabase.from('saved_lectures').insert({
+  const { error: savedLecErr } = await supabase.from('saved_lectures').insert({
     user_id: params.userId,
     lecture_id: lecture.id,
   });
+  if (savedLecErr) throw savedLecErr;
 
   return { lectureId: lecture.id as string, summaryId: summaryRow.id as string };
 }
@@ -920,7 +1235,7 @@ export async function saveStudyResultToDB(params: {
 
   if (lecErr || !lecture) throw lecErr || new Error('Failed to save lecture');
 
-  await supabase.from('summaries').insert({
+  const { error: sumErr } = await supabase.from('summaries').insert({
     lecture_id: lecture.id,
     user_id: params.userId,
     executive_summary: params.analysis.executive_summary,
@@ -931,11 +1246,13 @@ export async function saveStudyResultToDB(params: {
     study_tips: params.analysis.study_tips,
     practice_questions: params.analysis.practice_questions,
   });
+  if (sumErr) throw sumErr;
 
-  await supabase.from('saved_lectures').insert({
+  const { error: savedErr } = await supabase.from('saved_lectures').insert({
     user_id: params.userId,
     lecture_id: lecture.id,
   });
+  if (savedErr) throw savedErr;
 
   const { data: quiz, error: quizErr } = await supabase
     .from('quizzes')
@@ -961,7 +1278,8 @@ export async function saveStudyResultToDB(params: {
     sort_order: idx,
   }));
 
-  await supabase.from('quiz_questions').insert(questionRows);
+  const { error: qErr } = await supabase.from('quiz_questions').insert(questionRows);
+  if (qErr) throw qErr;
 
   return { lectureId: lecture.id as string, quizId: quiz.id as string };
 }
@@ -1063,8 +1381,9 @@ export interface DirectoryListingPayload {
   is_verified: boolean;
 }
 
-function sanitizeHttpUrl(raw: string | null | undefined): string | null {
-  const value = (raw || '').trim();
+function sanitizeHttpUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const value = raw.trim();
   if (!value) return null;
   try {
     const parsed = new URL(value);
@@ -1077,8 +1396,9 @@ function sanitizeHttpUrl(raw: string | null | undefined): string | null {
   }
 }
 
-export function normalizeWhatsappUrl(raw: string | null | undefined): string | null {
-  const value = (raw || '').trim();
+export function normalizeWhatsappUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string' && typeof raw !== 'number') return null;
+  const value = String(raw).trim();
   if (!value) return null;
   const asHttp = sanitizeHttpUrl(value);
   if (asHttp) return asHttp;
@@ -1090,7 +1410,7 @@ export function normalizeWhatsappUrl(raw: string | null | undefined): string | n
 }
 
 function sanitizeSocialLinks(links?: DirectorySocialLinks | null): DirectorySocialLinks {
-  if (!links) return {};
+  if (!links || typeof links !== 'object' || Array.isArray(links)) return {};
   const result: DirectorySocialLinks = {};
   const ig = sanitizeHttpUrl(links.instagram);
   const fb = sanitizeHttpUrl(links.facebook);
@@ -1112,6 +1432,32 @@ function isMissingColumnError(error: { code?: string; message?: string } | null 
   );
 }
 
+function isMissingOpeningHoursColumnError(
+  error: { code?: string; message?: string } | null | undefined
+): boolean {
+  if (!error) return false;
+  return isMissingColumnError(error) && /opening_hours/i.test(error.message || '');
+}
+
+const BUSINESS_SELECT_WITH_HOURS = '*, opening_hours, governorate:governorates(*)';
+const BUSINESS_SELECT_BASE = '*, governorate:governorates(*)';
+
+function isInvalidEnumError(error: { code?: string; message?: string } | null | undefined): boolean {
+  if (!error) return false;
+  return (
+    error.code === '22P02' ||
+    Boolean(error.message && /invalid input value for enum/i.test(error.message))
+  );
+}
+
+const warnedMissingEnumCategories = new Set<string>();
+const UNCONFIRMED_ENUM_CATEGORIES = new Set<DirectoryBusinessCategory>(['stores']);
+const confirmedEnumCategories = new Set<DirectoryBusinessCategory>();
+
+export function isDirectoryCategoryEnabledInDb(category: DirectoryBusinessCategory): boolean {
+  return !UNCONFIRMED_ENUM_CATEGORIES.has(category) || confirmedEnumCategories.has(category);
+}
+
 const DIRECTORY_CACHE_TTL_MS = 30_000;
 const directoryCache = new Map<
   string,
@@ -1121,9 +1467,13 @@ const directoryInFlight = new Map<
   string,
   Promise<{ listings: DirectoryListing[]; extendedSchemaReady: boolean }>
 >();
+const directoryCacheVersion = new Map<string, number>();
 
 export function clearDirectoryCache(): void {
-  directoryCache.clear();
+  // Expire entries without deleting data so transient errors can fall back to last good snapshot.
+  for (const [key, entry] of directoryCache.entries()) {
+    directoryCache.set(key, { data: entry.data, expiresAt: 0 });
+  }
 }
 
 export async function fetchDirectoryListings(options?: {
@@ -1132,78 +1482,156 @@ export async function fetchDirectoryListings(options?: {
   includeInactive?: boolean;
   throwOnError?: boolean;
   forceRefresh?: boolean;
+  preserveOnEmpty?: boolean;
 }): Promise<{ listings: DirectoryListing[]; extendedSchemaReady: boolean }> {
   const client = supabase;
-
   if (!client) {
     if (options?.throwOnError) {
       throw new Error('BACKEND_UNAVAILABLE');
     }
-
-    return {
-      listings: [],
-      extendedSchemaReady: true,
-    };
+    return { listings: [], extendedSchemaReady: true };
   }
 
-
-
+  const reqCategory = options?.category || 'all';
+  const reqGov = options?.governorateId || 'all';
   const useCache = !options?.includeInactive;
-  const cacheKey = `${options?.category || 'all'}|${options?.governorateId || 'all'}`;
+  const cacheKey = `${reqCategory}|${reqGov}`;
+  const cached = useCache ? directoryCache.get(cacheKey) : undefined;
+  const nowTs = Date.now();
+
   if (useCache && !options?.forceRefresh) {
-    const cached = directoryCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) {
+    if (cached && cached.expiresAt > nowTs) {
       return cached.data;
     }
+
+    // Reuse a fresh superset cache snapshot in-memory to eliminate duplicate Supabase queries
+    if (reqCategory !== 'all') {
+      const catAll = directoryCache.get(`${reqCategory}|all`);
+      if (reqGov !== 'all' && catAll && catAll.expiresAt > nowTs) {
+        const filtered = catAll.data.listings.filter((item) => item.governorate_id === reqGov);
+        return { listings: filtered, extendedSchemaReady: catAll.data.extendedSchemaReady };
+      }
+      const allAll = directoryCache.get('all|all');
+      if (allAll && allAll.expiresAt > nowTs) {
+        const filtered = allAll.data.listings.filter((item) => {
+          if (item.category !== reqCategory) return false;
+          if (reqGov !== 'all' && item.governorate_id !== reqGov) return false;
+          return true;
+        });
+        return { listings: filtered, extendedSchemaReady: allAll.data.extendedSchemaReady };
+      }
+    } else if (reqGov !== 'all') {
+      const allAll = directoryCache.get('all|all');
+      if (allAll && allAll.expiresAt > nowTs) {
+        const filtered = allAll.data.listings.filter((item) => item.governorate_id === reqGov);
+        return { listings: filtered, extendedSchemaReady: allAll.data.extendedSchemaReady };
+      }
+    }
+
     const existing = directoryInFlight.get(cacheKey);
     if (existing) return existing;
   }
 
+  const shouldTrackInFlight = useCache && !options?.forceRefresh;
+  const requestVersion = (directoryCacheVersion.get(cacheKey) ?? 0) + 1;
+  directoryCacheVersion.set(cacheKey, requestVersion);
   const loader = async (): Promise<{ listings: DirectoryListing[]; extendedSchemaReady: boolean }> => {
     let extendedSchemaReady = true;
 
-   const runQuery = async (withDisplayOrder: boolean) => {
-  let q = client
-    .from('businesses')
-    .select('*, governorate:governorates(*)');
+    const skipDbCategoryFilter =
+      reqCategory !== 'all' && !isDirectoryCategoryEnabledInDb(reqCategory);
 
-  if (!options?.includeInactive) {
-    q = q.eq('is_active', true);
-  }
+    const runQuery = async (withDisplayOrder: boolean, withOpeningHours: boolean) => {
+      let q = client
+        .from('businesses')
+        .select(withOpeningHours ? BUSINESS_SELECT_WITH_HOURS : BUSINESS_SELECT_BASE);
 
-  if (options?.category && options.category !== 'all') {
-    q = q.eq('category', options.category);
-  }
+      if (!options?.includeInactive) {
+        q = q.eq('is_active', true);
+      }
+      if (reqCategory !== 'all' && !skipDbCategoryFilter) {
+        q = q.eq('category', reqCategory);
+      }
+      if (reqGov !== 'all') {
+        q = q.eq('governorate_id', reqGov);
+      }
+      if (withDisplayOrder) {
+        q = q.order('display_order', { ascending: true });
+      }
+      return q.order('created_at', { ascending: false });
+    };
 
-  if (options?.governorateId && options.governorateId !== 'all') {
-    q = q.eq('governorate_id', options.governorateId);
-  }
-
-  if (withDisplayOrder) {
-    q = q.order('display_order', { ascending: true });
-  }
-
-  return q.order('created_at', { ascending: false });
-};
-
-    let { data, error } = await runQuery(true);
+    let includeOpeningHours = true;
+    let { data, error } = await runQuery(true, includeOpeningHours);
+    if (error && isMissingOpeningHoursColumnError(error)) {
+      includeOpeningHours = false;
+      ({ data, error } = await runQuery(true, false));
+    }
     if (error && isMissingColumnError(error)) {
       extendedSchemaReady = false;
-      ({ data, error } = await runQuery(false));
+      ({ data, error } = await runQuery(false, includeOpeningHours));
+      if (error && includeOpeningHours && isMissingOpeningHoursColumnError(error)) {
+        ({ data, error } = await runQuery(false, false));
+      }
     }
 
     if (error) {
+      if (isInvalidEnumError(error) && reqCategory !== 'all') {
+        if (!warnedMissingEnumCategories.has(reqCategory)) {
+          warnedMissingEnumCategories.add(reqCategory);
+          console.warn(
+            `[directory] Category "${reqCategory}" is not yet in Postgres enum public.offer_category (code: ${error.code}). Showing empty state until enabled manually via SQL: alter type public.offer_category add value if not exists '${reqCategory}';`
+          );
+        }
+        const emptyPayload = { listings: [], extendedSchemaReady };
+        if (useCache && requestVersion === directoryCacheVersion.get(cacheKey)) {
+          directoryCache.set(cacheKey, {
+            data: emptyPayload,
+            expiresAt: Date.now() + DIRECTORY_CACHE_TTL_MS,
+          });
+        }
+        return emptyPayload;
+      }
+
+      console.error('[directory] query failed:', {
+        category: reqCategory,
+        governorateId: reqGov,
+        code: error.code,
+        message: error.message,
+        hint: error.hint,
+        details: error.details,
+      });
       if (options?.throwOnError) throw error;
-      return { listings: [], extendedSchemaReady };
+      return cached?.data ?? { listings: [], extendedSchemaReady };
     }
     if (!data) {
-      return { listings: [], extendedSchemaReady };
+      console.error('[directory] unexpected null response for cacheKey:', cacheKey);
+      if (options?.throwOnError) throw new Error('EMPTY_NULL_RESPONSE');
+      return cached?.data ?? { listings: [], extendedSchemaReady };
     }
 
-    const rows = data as DirectoryListing[];
+    const allRows = data as unknown as DirectoryListing[];
+    for (const r of allRows) {
+      if (r?.category) confirmedEnumCategories.add(r.category);
+    }
+    const rows = skipDbCategoryFilter
+      ? allRows.filter((item) => item.category === reqCategory)
+      : allRows;
     if (rows.length === 0) {
+      if (
+        options?.preserveOnEmpty &&
+        cached &&
+        cached.data.listings.length > 0
+      ) {
+        console.warn('[directory] refresh returned empty while valid cached listings exist; preserving previous data', {
+          cacheKey,
+          previousCount: cached.data.listings.length,
+        });
+        if (options?.throwOnError) throw new Error('EMPTY_REFRESH_RESULT');
+        return cached.data;
+      }
       const emptyPayload = { listings: [], extendedSchemaReady };
-      if (useCache) {
+      if (useCache && requestVersion === directoryCacheVersion.get(cacheKey)) {
         directoryCache.set(cacheKey, {
           data: emptyPayload,
           expiresAt: Date.now() + DIRECTORY_CACHE_TTL_MS,
@@ -1212,72 +1640,80 @@ export async function fetchDirectoryListings(options?: {
       return emptyPayload;
     }
 
-  const sample = rows[0] as unknown as Record<string, unknown>;
-  if (!('display_order' in sample) || !('description_ar' in sample)) {
-    extendedSchemaReady = false;
-  }
-
-  // Reference existing approved offers (zero duplicated offer records)
-  const businessIds = rows.map((r) => r.id);
-  const featuredOfferIds = rows
-    .map((r) => r.featured_offer_id)
-    .filter((id): id is string => Boolean(id));
-
-  const offersByBusiness = new Map<string, DirectoryOfferRef[]>();
-  const offersById = new Map<string, DirectoryOfferRef>();
-  const now = Date.now();
-
-  try {
-    const [byBizRes, byFeaturedRes] = await Promise.all([
-      client
-        .from('offers')
-        .select('id, business_id, title_ar, title_en, discount_label, category, status, ends_at')
-        .eq('status', 'approved')
-        .in('business_id', businessIds),
-      featuredOfferIds.length > 0
-        ? client
-            .from('offers')
-            .select('id, business_id, title_ar, title_en, discount_label, category, status, ends_at')
-            .eq('status', 'approved')
-            .in('id', featuredOfferIds)
-        : Promise.resolve({ data: [] as DirectoryOfferRef[], error: null }),
-    ]);
-
-    const addOffer = (offer: DirectoryOfferRef) => {
-      if (offer.ends_at && new Date(offer.ends_at).getTime() < now) return;
-      offersById.set(offer.id, offer);
-      const list = offersByBusiness.get(offer.business_id) || [];
-      if (!list.some((o) => o.id === offer.id)) {
-        list.push(offer);
-        offersByBusiness.set(offer.business_id, list);
-      }
-    };
-
-    for (const o of (byBizRes.data || []) as DirectoryOfferRef[]) addOffer(o);
-    for (const o of (byFeaturedRes.data || []) as DirectoryOfferRef[]) addOffer(o);
-  } catch {
-    // Non-fatal: directory still renders cleanly even if offers query fails
-  }
-
-  const enriched = rows.map((row) => {
-    const combined: DirectoryOfferRef[] = [];
-    if (row.featured_offer_id) {
-      const feat = offersById.get(row.featured_offer_id);
-      if (feat) combined.push(feat);
+    const sample = rows[0] as unknown as Record<string, unknown>;
+    if (!('display_order' in sample) || !('description_ar' in sample)) {
+      extendedSchemaReady = false;
     }
-    for (const o of offersByBusiness.get(row.id) || []) {
-      if (!combined.some((c) => c.id === o.id)) {
-        combined.push(o);
+
+    // Reference existing approved offers (zero duplicated offer records)
+    const businessIds = rows.map((r) => r.id);
+    const featuredOfferIds = rows
+      .map((r) => r.featured_offer_id)
+      .filter((id): id is string => Boolean(id));
+
+    const offersByBusiness = new Map<string, DirectoryOfferRef[]>();
+    const offersById = new Map<string, DirectoryOfferRef>();
+    const now = Date.now();
+
+    try {
+      const [byBizRes, byFeaturedRes] = await Promise.all([
+        client
+          .from('offers')
+          .select('id, business_id, title_ar, title_en, discount_label, category, status, ends_at')
+          .eq('status', 'approved')
+          .in('business_id', businessIds),
+        featuredOfferIds.length > 0
+          ? client
+              .from('offers')
+              .select('id, business_id, title_ar, title_en, discount_label, category, status, ends_at')
+              .eq('status', 'approved')
+              .in('id', featuredOfferIds)
+          : Promise.resolve({ data: [] as DirectoryOfferRef[], error: null }),
+      ]);
+
+      if (byBizRes.error) {
+        console.warn('[directory] linked offers by business failed:', byBizRes.error.message);
       }
+      if (byFeaturedRes.error) {
+        console.warn('[directory] featured linked offers failed:', byFeaturedRes.error.message);
+      }
+
+      const addOffer = (offer: DirectoryOfferRef) => {
+        if (offer.ends_at && new Date(offer.ends_at).getTime() < now) return;
+        offersById.set(offer.id, offer);
+        const list = offersByBusiness.get(offer.business_id) || [];
+        if (!list.some((o) => o.id === offer.id)) {
+          list.push(offer);
+          offersByBusiness.set(offer.business_id, list);
+        }
+      };
+
+      for (const o of (byBizRes.data || []) as DirectoryOfferRef[]) addOffer(o);
+      for (const o of (byFeaturedRes.data || []) as DirectoryOfferRef[]) addOffer(o);
+    } catch (err) {
+      // Non-fatal: directory still renders cleanly even if offers query fails
+      console.warn('[directory] linked offers enrichment failed:', err);
     }
-    return {
-      ...row,
-      linkedOffers: combined,
-    };
-  });
+
+    const enriched = rows.map((row) => {
+      const combined: DirectoryOfferRef[] = [];
+      if (row.featured_offer_id) {
+        const feat = offersById.get(row.featured_offer_id);
+        if (feat) combined.push(feat);
+      }
+      for (const o of offersByBusiness.get(row.id) || []) {
+        if (!combined.some((c) => c.id === o.id)) {
+          combined.push(o);
+        }
+      }
+      return {
+        ...row,
+        linkedOffers: combined,
+      };
+    });
 
     const payload = { listings: enriched, extendedSchemaReady };
-    if (useCache) {
+    if (useCache && requestVersion === directoryCacheVersion.get(cacheKey)) {
       directoryCache.set(cacheKey, {
         data: payload,
         expiresAt: Date.now() + DIRECTORY_CACHE_TTL_MS,
@@ -1286,12 +1722,14 @@ export async function fetchDirectoryListings(options?: {
     return payload;
   };
 
-  if (!useCache) {
+  if (!shouldTrackInFlight) {
     return loader();
   }
 
   const promise = loader().finally(() => {
-    directoryInFlight.delete(cacheKey);
+    if (requestVersion === directoryCacheVersion.get(cacheKey)) {
+      directoryInFlight.delete(cacheKey);
+    }
   });
   directoryInFlight.set(cacheKey, promise);
   return promise;
@@ -1327,7 +1765,7 @@ function buildBusinessDbPayload(payload: DirectoryListingPayload, extended: bool
     base.cover_image_url = sanitizeHttpUrl(payload.cover_image_url);
     base.description_ar = payload.description_ar?.trim() || null;
     base.description_en = payload.description_en?.trim() || null;
-    base.maps_url = sanitizeHttpUrl(payload.maps_url);
+    base.maps_url = resolveBusinessMapsUrl({ maps_url: payload.maps_url });
     base.whatsapp_url = normalizeWhatsappUrl(payload.whatsapp_url);
     base.website_url = sanitizeHttpUrl(payload.website_url);
     base.social_links = sanitizeSocialLinks(payload.social_links);
@@ -1343,14 +1781,26 @@ export async function createDirectoryListing(
   useExtendedColumns = true
 ): Promise<DirectoryListing> {
   if (!supabase) throw new Error('Backend unavailable');
-  const { data, error } = await supabase
+  if (!isDirectoryCategoryEnabledInDb(payload.category)) {
+    throw new ApiError(
+      `Category "${payload.category}" is not yet enabled in the database enum public.offer_category.`
+    );
+  }
+  let { data, error } = await supabase
     .from('businesses')
     .insert(buildBusinessDbPayload(payload, useExtendedColumns))
-    .select('*, governorate:governorates(*)')
+    .select(BUSINESS_SELECT_WITH_HOURS)
     .single();
+  if (error && isMissingOpeningHoursColumnError(error)) {
+    ({ data, error } = await supabase
+      .from('businesses')
+      .insert(buildBusinessDbPayload(payload, useExtendedColumns))
+      .select(BUSINESS_SELECT_BASE)
+      .single());
+  }
   if (error) throw error;
   clearDirectoryCache();
-  return data as DirectoryListing;
+  return data as unknown as DirectoryListing;
 }
 
 export async function updateDirectoryListing(
@@ -1359,15 +1809,28 @@ export async function updateDirectoryListing(
   useExtendedColumns = true
 ): Promise<DirectoryListing> {
   if (!supabase) throw new Error('Backend unavailable');
-  const { data, error } = await supabase
+  if (!isDirectoryCategoryEnabledInDb(payload.category)) {
+    throw new ApiError(
+      `Category "${payload.category}" is not yet enabled in the database enum public.offer_category.`
+    );
+  }
+  let { data, error } = await supabase
     .from('businesses')
     .update(buildBusinessDbPayload(payload, useExtendedColumns))
     .eq('id', id)
-    .select('*, governorate:governorates(*)')
+    .select(BUSINESS_SELECT_WITH_HOURS)
     .single();
+  if (error && isMissingOpeningHoursColumnError(error)) {
+    ({ data, error } = await supabase
+      .from('businesses')
+      .update(buildBusinessDbPayload(payload, useExtendedColumns))
+      .eq('id', id)
+      .select(BUSINESS_SELECT_BASE)
+      .single());
+  }
   if (error) throw error;
   clearDirectoryCache();
-  return data as DirectoryListing;
+  return data as unknown as DirectoryListing;
 }
 
 export async function deleteDirectoryListing(id: string): Promise<void> {
@@ -1415,3 +1878,72 @@ export async function deleteDirectoryMedia(url: string | null | undefined): Prom
     // Non-fatal cleanup
   }
 }
+
+export async function fetchBusinessById(businessId: string): Promise<DirectoryListing | null> {
+  if (!supabase || !businessId.trim()) return null;
+  const cleanId = businessId.trim();
+
+  let { data, error } = await supabase
+    .from('businesses')
+    .select(BUSINESS_SELECT_WITH_HOURS)
+    .eq('id', cleanId)
+    .eq('is_active', true)
+    .maybeSingle();
+
+  if (error && isMissingOpeningHoursColumnError(error)) {
+    ({ data, error } = await supabase
+      .from('businesses')
+      .select(BUSINESS_SELECT_BASE)
+      .eq('id', cleanId)
+      .eq('is_active', true)
+      .maybeSingle());
+  }
+
+  if (error || !data) return null;
+
+  const listing = data as unknown as DirectoryListing;
+  try {
+    const { data: offersData } = await supabase
+      .from('offers')
+      .select('id, business_id, title_ar, title_en, discount_label, category, status, ends_at')
+      .eq('status', 'approved')
+      .eq('business_id', listing.id);
+    const now = Date.now();
+    listing.linkedOffers = ((offersData || []) as DirectoryOfferRef[]).filter(
+      (o) => !o.ends_at || new Date(o.ends_at).getTime() >= now
+    );
+  } catch {
+    // Non-fatal enrichment
+  }
+  return listing;
+}
+
+export async function fetchOfferById(offerId: string): Promise<Offer | null> {
+  if (!supabase || !offerId.trim()) return null;
+  const cleanId = offerId.trim();
+
+  const buildQuery = (withOpeningHours: boolean) => {
+    const businessSelect = withOpeningHours
+      ? 'business:businesses!offers_business_id_fkey(*, opening_hours)'
+      : 'business:businesses!offers_business_id_fkey(*)';
+    return supabase!
+      .from('offers')
+      .select(`*, ${businessSelect}, governorate:governorates(*)`)
+      .eq('id', cleanId)
+      .eq('status', 'approved')
+      .maybeSingle();
+  };
+
+  let { data, error } = await buildQuery(true);
+  if (error && isMissingOpeningHoursColumnError(error)) {
+    ({ data, error } = await buildQuery(false));
+  }
+  if (error || !data) return null;
+
+  const offer = data as unknown as Offer;
+  if (offer.ends_at && new Date(offer.ends_at).getTime() < Date.now()) {
+    return null;
+  }
+  return offer;
+}
+

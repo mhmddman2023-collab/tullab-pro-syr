@@ -1030,11 +1030,26 @@ ${rawText.trim()}` : "Analyze the attached lecture file thoroughly."}`;
         title,
         [universityName, facultyName, subjectName].filter(Boolean).join(" \u2014 ")
       );
+      const rawQuestions = Array.isArray(rawJson.quiz_questions) ? rawJson.quiz_questions : [];
+      const sanitizedQuizQuestions = rawQuestions.filter(
+        (q) => q && typeof q.question_text === "string" && Array.isArray(q.options) && q.options.length >= 2
+      ).map((q) => {
+        const cleanOptions = q.options.filter((opt) => typeof opt === "string").slice(0, 6);
+        return {
+          question_text: q.question_text,
+          options: cleanOptions,
+          correct_option_index: Math.max(
+            0,
+            Math.min(Math.max(0, cleanOptions.length - 1), Number(q.correct_option_index) || 0)
+          ),
+          explanation: typeof q.explanation === "string" ? q.explanation : ""
+        };
+      }).filter((q) => q.options.length >= 2);
       res.json({
         ok: true,
         result: {
           ...summary,
-          quiz_questions: Array.isArray(rawJson.quiz_questions) ? rawJson.quiz_questions : []
+          quiz_questions: sanitizedQuizQuestions
         }
       });
     } catch (err) {
@@ -1045,8 +1060,10 @@ ${rawText.trim()}` : "Analyze the attached lecture file thoroughly."}`;
   }
 );
 app.use((err, _req, res, _next) => {
-  console.error("[server] unhandled error:", err.message);
-  if (err.message.includes("entity too large")) {
+  const errMsg = err instanceof Error ? err.message : String(err || "UNKNOWN_ERROR");
+  const errType = err && typeof err === "object" && "type" in err ? String(err.type || "") : "";
+  console.error("[server] unhandled error:", errMsg);
+  if (errType === "entity.too.large" || errMsg.toLowerCase().includes("entity too large")) {
     res.status(413).json({
       error: "\u062D\u062C\u0645 \u0627\u0644\u0645\u0644\u0641 \u0627\u0644\u0645\u0631\u0641\u0642 \u0643\u0628\u064A\u0631 \u062C\u062F\u0627\u064B. \u0627\u0644\u062D\u062F \u0627\u0644\u0623\u0642\u0635\u0649 \u0644\u0645\u0644\u0641 PDF \u0647\u0648 11 \u0645\u064A\u063A\u0627\u0628\u0627\u064A\u062A."
     });

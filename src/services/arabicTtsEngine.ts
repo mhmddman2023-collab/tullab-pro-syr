@@ -140,7 +140,7 @@ export function getSharedAudioElement(): HTMLAudioElement {
   return sharedAudio;
 }
 
-// Call synchronously inside a user tap/submit handler so iPhone Safari permits playback after async synthesis
+// Call synchronously inside a user tap/submit handler so iPhone Safari and Android Chrome permit playback after async synthesis
 export function unlockSharedAudio(): void {
   if (typeof window === 'undefined') return;
   try {
@@ -152,23 +152,52 @@ export function unlockSharedAudio(): void {
     // audioSession is optional (iOS 17+)
   }
 
-  const audio = getSharedAudioElement();
-  if (audioUnlocked) return;
+  // Also warm up SpeechSynthesis inside the trusted user gesture for English mode & Arabic fallback
   try {
-    audio.muted = true;
+    if ('speechSynthesis' in window && typeof window.SpeechSynthesisUtterance !== 'undefined') {
+      const synth = window.speechSynthesis;
+      if (synth.paused) synth.resume();
+      if (!synth.speaking && !synth.pending) {
+        const primer = new window.SpeechSynthesisUtterance('');
+        primer.volume = 0;
+        synth.speak(primer);
+      }
+    }
+  } catch {
+    // Ignore optional SpeechSynthesis warm-up errors
+  }
+
+  const audio = getSharedAudioElement();
+  if (audioUnlocked) {
+    audio.muted = false;
+    audio.volume = 1;
+    return;
+  }
+  try {
+    // Unlock with an audible-mode 1-sample silent WAV (muted=true fails to unlock unmuted playback on some iOS Safari versions)
+    audio.muted = false;
+    audio.volume = 0.01;
     audio.src = SILENT_WAV_DATA_URI;
     const p = audio.play();
     if (p && typeof p.then === 'function') {
       p.then(() => {
-        audio.pause();
+        if (audio.src === SILENT_WAV_DATA_URI) {
+          audio.pause();
+          audio.currentTime = 0;
+        }
+        audio.volume = 1;
         audio.muted = false;
-        audio.currentTime = 0;
         audioUnlocked = true;
       }).catch(() => {
+        audio.volume = 1;
         audio.muted = false;
       });
+    } else {
+      audio.volume = 1;
+      audio.muted = false;
     }
   } catch {
+    audio.volume = 1;
     audio.muted = false;
   }
 }
@@ -198,9 +227,10 @@ export function stopSharedAudio(): void {
   }
 }
 
-// Fully release audio element resources when the user ends the active voice session
+// Fully release audio element resources when the user ends the active voice session or signs out
 export function releaseSharedAudio(): void {
   stopSharedAudio();
+  audioUnlocked = false;
   if (!sharedAudio) return;
   try {
     sharedAudio.removeAttribute('src');
@@ -777,19 +807,24 @@ export function playWavBlobOnSharedAudio(
   audio.volume = 1;
   audio.muted = false;
   // Slightly crisp, natural medium speaking pace with pitch preservation
-  const pitchAwareAudio = audio as HTMLAudioElement & {
-    preservesPitch?: boolean;
-    mozPreservesPitch?: boolean;
-    webkitPreservesPitch?: boolean;
-  };
-  pitchAwareAudio.preservesPitch = true;
-  pitchAwareAudio.mozPreservesPitch = true;
-  pitchAwareAudio.webkitPreservesPitch = true;
-  audio.defaultPlaybackRate = 1.06;
-  audio.playbackRate = 1.06;
+  try {
+    const pitchAwareAudio = audio as HTMLAudioElement & {
+      preservesPitch?: boolean;
+      mozPreservesPitch?: boolean;
+      webkitPreservesPitch?: boolean;
+    };
+    pitchAwareAudio.preservesPitch = true;
+    pitchAwareAudio.mozPreservesPitch = true;
+    pitchAwareAudio.webkitPreservesPitch = true;
+    audio.defaultPlaybackRate = 1.06;
+    audio.playbackRate = 1.06;
+  } catch {
+    // Ignore unsupported playbackRate/preservesPitch properties
+  }
 
   audio.onplaying = () => {
     started = true;
+    audioUnlocked = true;
     handlers.onPlaying?.();
   };
 
@@ -814,6 +849,13 @@ export function playWavBlobOnSharedAudio(
     audio.onerror = null;
     handlers.onError?.();
   };
+
+  // Explicit load() helps iPhone Safari pick up newly assigned blob: WAV URLs reliably
+  try {
+    audio.load();
+  } catch {
+    // Ignore load errors
+  }
 
   const playPromise = audio.play();
   if (playPromise && typeof playPromise.catch === 'function') {
