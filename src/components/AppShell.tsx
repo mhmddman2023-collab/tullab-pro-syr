@@ -28,6 +28,7 @@ import {
   unlockSharedAudio,
 } from '../services/arabicTtsEngine';
 import { isValidSafeUrl } from '../lib/errors';
+import { formatUnreadBadge } from '../lib/onboardingTutorial';
 import type { RouteId } from '../types';
 
 interface AppShellProps {
@@ -35,9 +36,23 @@ interface AppShellProps {
 }
 
 export function AppShell({ children }: AppShellProps) {
-  const { route, navigate, openOffers, t, lang, setLang, theme, setTheme, openGuestGate } = useApp();
+  const {
+    route,
+    navigate,
+    openOffers,
+    t,
+    lang,
+    setLang,
+    theme,
+    setTheme,
+    openGuestGate,
+    unreadNotificationsCount,
+  } = useApp();
   const { isVerifiedMember, profile, isAuthenticated, session } = useAuth();
   const hasValidSession = Boolean(isAuthenticated && session?.user?.id);
+  const unreadBadgeLabel = isVerifiedMember
+    ? formatUnreadBadge(unreadNotificationsCount)
+    : null;
 
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [holdingRobot, setHoldingRobot] = useState(false);
@@ -235,6 +250,7 @@ export function AppShell({ children }: AppShellProps) {
         <div className="px-3 pt-4 pb-2">
           <button
             type="button"
+            data-tour="study-desktop"
             onClick={handleRobotClick}
             onPointerDown={startHoldTimer}
             onPointerUp={clearHoldTimer}
@@ -289,10 +305,21 @@ export function AppShell({ children }: AppShellProps) {
         <nav className="flex-1 overflow-y-auto px-3 py-2 space-y-0.5">
           {sideNavItems.map(({ id, label, icon: Icon, action }) => {
             const active = route === id;
+            const tourAttr =
+              id === 'home'
+                ? 'home-desktop'
+                : id === 'rewards'
+                  ? 'rewards-desktop'
+                  : id === 'settings'
+                    ? 'settings-desktop'
+                    : id === 'notifications'
+                      ? 'notifications-desktop'
+                      : undefined;
             return (
               <button
                 key={id}
                 type="button"
+                data-tour={tourAttr}
                 onClick={action ?? (() => navigate(id))}
                 className={`w-full min-h-[40px] px-3.5 py-2 rounded-xl flex items-center gap-3 text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
                   active
@@ -301,7 +328,19 @@ export function AppShell({ children }: AppShellProps) {
                 }`}
               >
                 <Icon className="w-4 h-4 shrink-0" />
-                <span className="truncate">{label}</span>
+                <span className="truncate flex-1 text-start">{label}</span>
+                {id === 'notifications' && unreadBadgeLabel && (
+                  <span
+                    aria-label={
+                      lang === 'ar'
+                        ? `${unreadNotificationsCount} إشعار غير مقروء`
+                        : `${unreadNotificationsCount} unread notifications`
+                    }
+                    className="min-w-[20px] h-5 px-1.5 rounded-full bg-[#D6284F] text-white text-[10px] font-extrabold leading-none inline-flex items-center justify-center tabular-nums shrink-0"
+                  >
+                    {unreadBadgeLabel}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -394,14 +433,30 @@ export function AppShell({ children }: AppShellProps) {
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
+                data-tour="notifications-header"
                 onClick={() => navigate('notifications')}
-                aria-label={t.nav.notifications}
-                className="w-10 h-10 rounded-full bg-white/92 dark:bg-white/90 text-[#3D1F69] hover:bg-white backdrop-blur-md flex items-center justify-center transition-all cursor-pointer shadow-[0_4px_14px_rgba(20,8,40,0.18)] border border-white/60 active:scale-95"
+                aria-label={
+                  unreadBadgeLabel
+                    ? lang === 'ar'
+                      ? `${t.nav.notifications} (${unreadNotificationsCount} غير مقروء)`
+                      : `${t.nav.notifications} (${unreadNotificationsCount} unread)`
+                    : t.nav.notifications
+                }
+                className="relative w-10 h-10 rounded-full bg-white/92 dark:bg-white/90 text-[#3D1F69] hover:bg-white backdrop-blur-md flex items-center justify-center transition-all cursor-pointer shadow-[0_4px_14px_rgba(20,8,40,0.18)] border border-white/60 active:scale-95"
               >
                 <Bell className="w-[18px] h-[18px]" />
+                {unreadBadgeLabel && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute -top-1 -end-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#D6284F] text-white text-[10px] font-extrabold leading-none inline-flex items-center justify-center tabular-nums border-2 border-[#2E1750] shadow-sm pointer-events-none"
+                  >
+                    {unreadBadgeLabel}
+                  </span>
+                )}
               </button>
               <button
                 type="button"
+                data-tour="profile-header"
                 onClick={handleProfileClick}
                 aria-label={t.nav.profile}
                 className="w-10 h-10 rounded-full bg-white/92 dark:bg-white/90 text-[#3D1F69] hover:bg-white backdrop-blur-md flex items-center justify-center transition-all cursor-pointer shadow-[0_4px_14px_rgba(20,8,40,0.18)] border border-white/60 overflow-hidden active:scale-95"
@@ -526,6 +581,7 @@ export function AppShell({ children }: AppShellProps) {
               active={route === 'home'}
               label={t.nav.home}
               icon={Home}
+              tourId="home-mobile"
               onClick={() => navigate('home')}
             />
             <MobileTab
@@ -540,6 +596,7 @@ export function AppShell({ children }: AppShellProps) {
             <div className="flex flex-col items-center justify-end h-full relative pb-[8px]">
               <button
                 type="button"
+                data-tour="study-mobile"
                 onClick={handleRobotClick}
                 onPointerDown={startHoldTimer}
                 onPointerUp={clearHoldTimer}
@@ -593,6 +650,7 @@ export function AppShell({ children }: AppShellProps) {
               active={route === 'settings'}
               label={t.nav.settings}
               icon={Settings}
+              tourId="settings-mobile"
               onClick={() => navigate('settings')}
             />
             <MobileTab
@@ -616,17 +674,20 @@ function MobileTab({
   label,
   icon: Icon,
   labelLift = false,
+  tourId,
   onClick,
 }: {
   active: boolean;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
   labelLift?: boolean;
+  tourId?: string;
   onClick: () => void;
 }) {
   return (
     <button
       type="button"
+      data-tour={tourId}
       onClick={onClick}
       className={`h-full pt-2.5 pb-[6px] flex flex-col items-center justify-end gap-[5px] transition-colors cursor-pointer ${
         active

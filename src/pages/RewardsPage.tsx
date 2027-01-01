@@ -10,12 +10,6 @@ import {
   fetchReferrals,
   type PointsLedgerTotals,
 } from '../services/dataService';
-import {
-  requestStudentQrToken,
-  revokeStudentQrToken,
-  type StudentQrTokenPayload,
-} from '../services/studentQrService';
-import { StudentQrModal } from '../components/rewards/StudentQrModal';
 import { toUserFriendlyError } from '../lib/errors';
 import {
   buildReferralShareUrl,
@@ -44,15 +38,6 @@ export function RewardsPage() {
   const requestIdRef = useRef(0);
   const mountedRef = useRef(true);
 
-  // Student QR state kept strictly in memory (never stored in localStorage/sessionStorage)
-  const [qrOpen, setQrOpen] = useState(false);
-  const [qrLoading, setQrLoading] = useState(false);
-  const [qrMutating, setQrMutating] = useState<'regenerate' | 'revoke' | null>(null);
-  const [qrRevoked, setQrRevoked] = useState(false);
-  const [qrError, setQrError] = useState('');
-  const [qrTokenData, setQrTokenData] = useState<StudentQrTokenPayload | null>(null);
-  const qrInFlightRef = useRef(false);
-
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -65,14 +50,6 @@ export function RewardsPage() {
       }
     };
   }, []);
-
-  // Clear in-memory QR token immediately when the authenticated user changes or signs out
-  useEffect(() => {
-    setQrOpen(false);
-    setQrTokenData(null);
-    setQrRevoked(false);
-    setQrError('');
-  }, [user?.id]);
 
   const userId = user?.id;
 
@@ -250,70 +227,6 @@ export function RewardsPage() {
     }
   };
 
-  const fetchQrToken = async (action: 'issue' | 'regenerate') => {
-    if (qrInFlightRef.current) return;
-    if (!user) {
-      setQrError(
-        lang === 'ar'
-          ? 'يرجى تسجيل الدخول أولاً لعرض رمز QR الخاص بك.'
-          : 'Please sign in first to view your QR code.'
-      );
-      return;
-    }
-
-    qrInFlightRef.current = true;
-    setQrError('');
-    if (action === 'issue') {
-      setQrLoading(true);
-    } else {
-      setQrMutating('regenerate');
-    }
-
-    try {
-      const payload = await requestStudentQrToken(action, lang);
-      setQrTokenData(payload);
-      setQrRevoked(false);
-      if (action === 'regenerate') {
-        showToast(t.rewards.qrRegeneratedToast, 'success');
-      }
-    } catch (err) {
-      setQrTokenData(null);
-      setQrError(toUserFriendlyError(err, lang));
-    } finally {
-      qrInFlightRef.current = false;
-      setQrLoading(false);
-      setQrMutating(null);
-    }
-  };
-
-  const handleOpenQr = () => {
-    setQrOpen(true);
-    if (qrTokenData && !qrRevoked && !qrError) {
-      const notExpired =
-        !qrTokenData.expiresAt || new Date(qrTokenData.expiresAt).getTime() > Date.now();
-      if (notExpired) return;
-    }
-    void fetchQrToken('issue');
-  };
-
-  const handleRevokeQr = async () => {
-    if (qrInFlightRef.current || !user) return;
-    qrInFlightRef.current = true;
-    setQrError('');
-    setQrMutating('revoke');
-    try {
-      await revokeStudentQrToken(lang);
-      setQrTokenData(null);
-      setQrRevoked(true);
-      showToast(t.rewards.qrRevokedToast, 'info');
-    } catch (err) {
-      setQrError(toUserFriendlyError(err, lang));
-    } finally {
-      qrInFlightRef.current = false;
-      setQrMutating(null);
-    }
-  };
-
   return (
     <div className="space-y-6 animate-fade-up">
       <div>
@@ -447,15 +360,6 @@ export function RewardsPage() {
               <QrCode className="w-5 h-5" />
             </div>
           </div>
-
-          <button
-            type="button"
-            onClick={handleOpenQr}
-            className="w-full min-h-[44px] px-4 rounded-xl bg-[#4F2987] hover:bg-[#3D1F69] text-white text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
-          >
-            <QrCode className="w-4 h-4 shrink-0" />
-            <span>{t.rewards.showQrCode}</span>
-          </button>
         </div>
       </div>
 
@@ -600,19 +504,6 @@ export function RewardsPage() {
           )}
         </section>
       </div>
-
-      <StudentQrModal
-        open={qrOpen}
-        loading={qrLoading}
-        mutating={qrMutating}
-        revoked={qrRevoked}
-        errorMsg={qrError}
-        tokenData={qrTokenData}
-        onClose={() => setQrOpen(false)}
-        onRetry={() => void fetchQrToken('issue')}
-        onRegenerate={() => void fetchQrToken('regenerate')}
-        onRevoke={() => void handleRevokeQr()}
-      />
     </div>
   );
 }

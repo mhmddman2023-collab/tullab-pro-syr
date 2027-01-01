@@ -10,6 +10,7 @@ import { AppLockGate } from './components/AppLockGate';
 import { AppShell } from './components/AppShell';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { GuestGateSheet } from './components/GuestGateSheet';
+import { OnboardingTutorial } from './components/OnboardingTutorial';
 import { ToastBanner } from './components/ToastBanner';
 import { SplashPage } from './pages/SplashPage';
 import { WelcomePage } from './pages/WelcomePage';
@@ -145,6 +146,7 @@ export default function App() {
             <AppLockGate>
               <AppRouter />
               <GuestGateSheet />
+              <OnboardingTutorial />
             </AppLockGate>
             <ToastBanner />
           </AppLockProvider>

@@ -29,6 +29,7 @@ import {
 } from '../lib/purchaseNotification';
 import { toUserFriendlyError } from '../lib/errors';
 import { ListingDetailsView } from '../components/directory/ListingDetailsView';
+import { PurchaseDetailsModal } from '../components/notifications/PurchaseDetailsModal';
 import type {
   DirectoryListing,
   NotificationRecord,
@@ -46,6 +47,8 @@ export function NotificationsPage() {
     governorates,
     faculties,
     showToast,
+    decrementUnreadNotifications,
+    refreshUnreadNotifications,
   } = useApp();
   const { user, isVerifiedMember } = useAuth();
   const [items, setItems] = useState<NotificationRecord[]>([]);
@@ -55,6 +58,10 @@ export function NotificationsPage() {
   const [activeBusiness, setActiveBusiness] = useState<DirectoryListing | null>(null);
   const [activeOffer, setActiveOffer] = useState<Offer | null>(null);
   const [activeUniversity, setActiveUniversity] = useState<University | null>(null);
+  const [activePurchase, setActivePurchase] = useState<{
+    notification: NotificationRecord;
+    details: NonNullable<ReturnType<typeof extractPurchaseNotificationDetails>>;
+  } | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -92,6 +99,7 @@ export function NotificationsPage() {
         }
         setItems(rows);
         setLoadError(null);
+        void refreshUnreadNotifications();
       } catch (err) {
         if (mountedRef.current && requestId === notifRequestIdRef.current) {
           console.error('[notifications-page] load failed:', err);
@@ -103,7 +111,7 @@ export function NotificationsPage() {
         }
       }
     },
-    [userId, isVerifiedMember, lang]
+    [userId, isVerifiedMember, lang, refreshUnreadNotifications]
   );
 
   useEffect(() => {
@@ -136,9 +144,13 @@ export function NotificationsPage() {
 
   const handleMarkRead = async (id: string) => {
     if (!user) return;
+    const target = items.find((n) => n.id === id);
+    if (!target || target.is_read || !target.user_id) return;
     try {
       await markNotificationAsRead(id, user.id);
       setItems((prev) => prev.map((n) => (n.id === id ? { ...n, is_read: true } : n)));
+      decrementUnreadNotifications();
+      void refreshUnreadNotifications();
     } catch (err) {
       showToast(toUserFriendlyError(err, lang), 'error');
     }
@@ -337,7 +349,16 @@ export function NotificationsPage() {
                 </div>
 
                 {purchaseDetails && (
-                  <div className="rounded-2xl bg-[#F8F6FB] dark:bg-[#120D1D] border border-[#E7E2F1] dark:border-[#2C2244] p-3.5 space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActivePurchase({ notification: n, details: purchaseDetails });
+                      if (!n.is_read && n.user_id && user) {
+                        void handleMarkRead(n.id);
+                      }
+                    }}
+                    className="w-full text-start rounded-2xl bg-[#F8F6FB] dark:bg-[#120D1D] border border-[#E7E2F1] dark:border-[#2C2244] hover:border-[#4F2987]/50 p-3.5 space-y-2 transition-colors cursor-pointer"
+                  >
                     <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#ECE7F4] dark:border-[#2C2244]">
                       <div className="space-y-0.5">
                         <div className="text-xs font-bold text-[#1A1328] dark:text-[#F4EFFB]">
@@ -413,7 +434,10 @@ export function NotificationsPage() {
                         </div>
                       )}
                     </div>
-                  </div>
+                    <div className="text-[11px] font-semibold text-[#4F2987] dark:text-[#E4C981] pt-1">
+                      {lang === 'ar' ? 'اضغط لعرض تفاصيل الفاتورة كاملة' : 'Tap to view full purchase details'}
+                    </div>
+                  </button>
                 )}
 
                 {/* Action buttons: rendered ONLY when a valid structured destination exists */}
@@ -519,6 +543,12 @@ export function NotificationsPage() {
           onClose={() => setActiveUniversity(null)}
         />
       )}
+
+      <PurchaseDetailsModal
+        notification={activePurchase?.notification ?? null}
+        details={activePurchase?.details ?? null}
+        onClose={() => setActivePurchase(null)}
+      />
     </div>
   );
 }

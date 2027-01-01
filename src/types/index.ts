@@ -127,6 +127,7 @@ export interface Profile {
   referred_by: string | null;
   is_verified: boolean;
   preferred_lang: Language;
+  tutorial_completed_at?: string | null;
   created_at: string;
   updated_at: string;
 }

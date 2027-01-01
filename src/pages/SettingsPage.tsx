@@ -1,10 +1,11 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Award,
   Bell,
   BookOpen,
   Camera,
   ChevronLeft,
+  Compass,
   FileText,
   Fingerprint,
   Globe,
@@ -16,6 +17,7 @@ import {
   LogIn,
   LogOut,
   Moon,
+  QrCode,
   ScanFace,
   Share2,
   Shield,
@@ -33,6 +35,12 @@ import {
   updateUserAvatarUrl,
   uploadAvatar,
 } from '../services/dataService';
+import {
+  requestStudentQrToken,
+  revokeStudentQrToken,
+  type StudentQrTokenPayload,
+} from '../services/studentQrService';
+import { StudentQrModal } from '../components/rewards/StudentQrModal';
 import { isValidSafeUrl, toUserFriendlyError } from '../lib/errors';
 import pkg from '../../package.json';
 
@@ -48,6 +56,7 @@ export function SettingsPage() {
     navigate,
     openGuestGate,
     showToast,
+    startTutorial,
   } = useApp();
   const {
     user,
@@ -79,6 +88,23 @@ export function SettingsPage() {
   const [confirmPin, setConfirmPin] = useState('');
   const [securityError, setSecurityError] = useState('');
   const avatarInputRef = useRef<HTMLInputElement>(null);
+
+  // Student QR state kept strictly in memory (never stored in localStorage/sessionStorage)
+  const [qrOpen, setQrOpen] = useState(false);
+  const [qrLoading, setQrLoading] = useState(false);
+  const [qrMutating, setQrMutating] = useState<'regenerate' | 'revoke' | null>(null);
+  const [qrRevoked, setQrRevoked] = useState(false);
+  const [qrError, setQrError] = useState('');
+  const [qrTokenData, setQrTokenData] = useState<StudentQrTokenPayload | null>(null);
+  const qrInFlightRef = useRef(false);
+
+  // Clear in-memory QR token immediately when the authenticated user changes or signs out
+  useEffect(() => {
+    setQrOpen(false);
+    setQrTokenData(null);
+    setQrRevoked(false);
+    setQrError('');
+  }, [user?.id]);
 
   const avatarUrl =
     profile?.avatar_url && isValidSafeUrl(profile.avatar_url) ? profile.avatar_url : null;
@@ -209,6 +235,78 @@ export function SettingsPage() {
     }
   };
 
+  const fetchQrToken = async (action: 'issue' | 'regenerate') => {
+    if (qrInFlightRef.current) return;
+    if (!user) {
+      setQrError(
+        lang === 'ar'
+          ? 'يرجى تسجيل الدخول أولاً لعرض رمز QR الخاص بك.'
+          : 'Please sign in first to view your QR code.'
+      );
+      return;
+    }
+
+    qrInFlightRef.current = true;
+    setQrError('');
+    if (action === 'issue') {
+      setQrLoading(true);
+    } else {
+      setQrMutating('regenerate');
+    }
+
+    try {
+      const payload = await requestStudentQrToken(action, lang);
+      setQrTokenData(payload);
+      setQrRevoked(false);
+      if (action === 'regenerate') {
+        showToast(t.rewards.qrRegeneratedToast, 'success');
+      }
+    } catch (err) {
+      setQrTokenData(null);
+      setQrError(toUserFriendlyError(err, lang));
+    } finally {
+      qrInFlightRef.current = false;
+      setQrLoading(false);
+      setQrMutating(null);
+    }
+  };
+
+  const handleOpenQr = () => {
+    if (!isAuthenticated) {
+      openGuestGate();
+      return;
+    }
+    if (!isVerifiedMember) {
+      navigate('verify-email', { bypassGate: true });
+      return;
+    }
+    setQrOpen(true);
+    if (qrTokenData && !qrRevoked && !qrError) {
+      const notExpired =
+        !qrTokenData.expiresAt || new Date(qrTokenData.expiresAt).getTime() > Date.now();
+      if (notExpired) return;
+    }
+    void fetchQrToken('issue');
+  };
+
+  const handleRevokeQr = async () => {
+    if (qrInFlightRef.current || !user) return;
+    qrInFlightRef.current = true;
+    setQrError('');
+    setQrMutating('revoke');
+    try {
+      await revokeStudentQrToken(lang);
+      setQrTokenData(null);
+      setQrRevoked(true);
+      showToast(t.rewards.qrRevokedToast, 'info');
+    } catch (err) {
+      setQrError(toUserFriendlyError(err, lang));
+    } finally {
+      qrInFlightRef.current = false;
+      setQrMutating(null);
+    }
+  };
+
   return (
     <div className="space-y-6 animate-fade-up">
       {/* A. ACCOUNT HEADER */}
@@ -224,8 +322,8 @@ export function SettingsPage() {
           </div>
         ) : isAuthenticated ? (
           <div className="space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-5">
-              <div className="flex items-center gap-4 min-w-0 flex-1">
+            <div className="flex items-center justify-between gap-3 sm:gap-5">
+              <div className="flex items-center gap-3.5 sm:gap-4 min-w-0 flex-1">
                 <div className="relative shrink-0">
                   <div className="w-16 h-16 rounded-2xl bg-white/15 border-2 border-[#E4C981]/60 flex items-center justify-center overflow-hidden">
                     {avatarBusy ? (
@@ -296,6 +394,21 @@ export function SettingsPage() {
                     </p>
                   )}
                 </div>
+              </div>
+
+              <div className="flex flex-col items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleOpenQr}
+                  aria-label={lang === 'ar' ? 'QR الخصم' : 'Discount QR'}
+                  title={lang === 'ar' ? 'QR الخصم' : 'Discount QR'}
+                  className="w-11 h-11 rounded-full bg-white/15 hover:bg-white/25 border border-[#E4C981]/65 text-[#E4C981] flex items-center justify-center shadow-sm cursor-pointer transition-colors"
+                >
+                  <QrCode className="w-5 h-5" />
+                </button>
+                <span className="text-[10px] font-bold text-[#E4C981] whitespace-nowrap">
+                  {lang === 'ar' ? 'QR الخصم' : 'Discount QR'}
+                </span>
               </div>
             </div>
 
@@ -854,6 +967,19 @@ export function SettingsPage() {
             chevron={Chevron}
             onClick={() => navigate('guide')}
           />
+          {isAuthenticated && isVerifiedMember && (
+            <SettingsLinkCard
+              icon={Compass}
+              title={lang === 'ar' ? 'إعادة جولة التعريف بالتطبيق' : 'Restart App Tutorial'}
+              desc={
+                lang === 'ar'
+                  ? 'شاهد الجولة التفاعلية لشرح الأزرار والمزايا الأساسية من جديد'
+                  : 'Replay the interactive walkthrough of key buttons and features'
+              }
+              chevron={Chevron}
+              onClick={startTutorial}
+            />
+          )}
           <SettingsLinkCard
             icon={Share2}
             title={t.settings.shareApp}
@@ -916,6 +1042,19 @@ export function SettingsPage() {
       <div className="pt-2 pb-1 text-center text-[11px] font-medium text-[#8E82A6] dark:text-[#7E719A] tabular-nums">
         {lang === 'ar' ? `الإصدار ${appVersion}` : `Version ${appVersion}`}
       </div>
+
+      <StudentQrModal
+        open={qrOpen}
+        loading={qrLoading}
+        mutating={qrMutating}
+        revoked={qrRevoked}
+        errorMsg={qrError}
+        tokenData={qrTokenData}
+        onClose={() => setQrOpen(false)}
+        onRetry={() => void fetchQrToken('issue')}
+        onRegenerate={() => void fetchQrToken('regenerate')}
+        onRevoke={() => void handleRevokeQr()}
+      />
     </div>
   );
 }

@@ -579,6 +579,40 @@ export async function markNotificationAsRead(notificationId: string, userId: str
   if (error) throw error;
 }
 
+/**
+ * Fetches the exact count of unread personal notifications belonging strictly
+ * to the currently authenticated student.
+ */
+export async function fetchUnreadNotificationCount(userId: string): Promise<number> {
+  if (!supabase || !userId) return 0;
+  const { count, error } = await supabase
+    .from('notifications')
+    .select('id', { count: 'exact', head: true })
+    .eq('user_id', userId)
+    .eq('is_read', false);
+  if (error) {
+    console.warn('[notifications] unread count failed:', error.message);
+    return 0;
+  }
+  return typeof count === 'number' && Number.isFinite(count) && count > 0 ? count : 0;
+}
+
+/**
+ * Persists first-time tutorial completion in Supabase when Migration 011's
+ * `complete_student_tutorial()` RPC is deployed. Fails silently if not yet applied
+ * because local per-user storage handles persistence in the meantime.
+ */
+export async function markTutorialCompleted(userId: string): Promise<boolean> {
+  if (!supabase || !userId) return false;
+  try {
+    const { error } = await supabase.rpc('complete_student_tutorial');
+    if (!error) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export async function updateUserProfile(
   userId: string,
   updates: {
@@ -721,8 +755,7 @@ export async function fetchPointsLedgerTotals(userId: string): Promise<PointsLed
   const { data, error } = await supabase
     .from('points_transactions')
     .select('tx_type, amount')
-    .eq('user_id', userId)
-    .in('tx_type', ['purchase_reward', 'referral_bonus']);
+    .eq('user_id', userId);
 
   if (error || !data) {
     return { purchasesTotal: 0, referralsTotal: 0 };

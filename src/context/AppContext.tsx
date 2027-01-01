@@ -10,7 +10,11 @@ import type {
   University,
 } from '../types';
 import { getCopy } from '../i18n/translations';
-import { clearReferenceDataCache, fetchReferenceData } from '../services/dataService';
+import {
+  clearReferenceDataCache,
+  fetchReferenceData,
+  fetchUnreadNotificationCount,
+} from '../services/dataService';
 import { supabase } from '../lib/supabase';
 import { hasInitialAuthCallback } from '../lib/authCallback';
 import { captureReferralFromUrl } from '../lib/referralAttribution';
@@ -86,12 +90,18 @@ interface AppContextValue {
   refreshReferenceData: () => Promise<void>;
   selectedQuizId: string | null;
   setSelectedQuizId: (id: string | null) => void;
+  unreadNotificationsCount: number;
+  refreshUnreadNotifications: () => Promise<void>;
+  decrementUnreadNotifications: () => void;
+  tutorialManualOpen: boolean;
+  startTutorial: () => void;
+  closeManualTutorial: () => void;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
-  const { isAuthenticated, isVerifiedMember } = useAuth();
+  const { user, isAuthenticated, isVerifiedMember } = useAuth();
 
   const [route, setRoute] = useState<RouteId>(() =>
     hasInitialAuthCallback() ? 'auth-callback' : 'splash'
@@ -134,6 +144,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [referenceDataError, setReferenceDataError] = useState(false);
   const [referenceDataLoading, setReferenceDataLoading] = useState(false);
   const [selectedQuizId, setSelectedQuizId] = useState<string | null>(null);
+  const [unreadNotificationsCount, setUnreadNotificationsCount] = useState<number>(0);
+  const [tutorialManualOpen, setTutorialManualOpen] = useState<boolean>(false);
+  const unreadRequestIdRef = useRef(0);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -242,6 +255,87 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       void client.removeChannel(channel);
     };
   }, [loadReferenceData]);
+
+  // Owner-only live unread notification count synchronized with Supabase DB & Realtime
+  const activeVerifiedUserId = isAuthenticated && isVerifiedMember ? user?.id ?? null : null;
+
+  const refreshUnreadNotifications = useCallback(async () => {
+    const requestId = ++unreadRequestIdRef.current;
+    if (!activeVerifiedUserId) {
+      if (mountedRef.current) setUnreadNotificationsCount(0);
+      return;
+    }
+    const count = await fetchUnreadNotificationCount(activeVerifiedUserId);
+    if (mountedRef.current && requestId === unreadRequestIdRef.current) {
+      setUnreadNotificationsCount(count);
+    }
+  }, [activeVerifiedUserId]);
+
+  const decrementUnreadNotifications = useCallback(() => {
+    setUnreadNotificationsCount((prev) => (prev > 0 ? prev - 1 : 0));
+  }, []);
+
+  useEffect(() => {
+    if (!activeVerifiedUserId) {
+      unreadRequestIdRef.current += 1;
+      setUnreadNotificationsCount(0);
+      return;
+    }
+
+    void refreshUnreadNotifications();
+
+    const client = supabase;
+    if (!client) return;
+
+    let debounceTimer: number | null = null;
+    const scheduleSync = () => {
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = null;
+        void refreshUnreadNotifications();
+      }, 200);
+    };
+
+    const channel = client
+      .channel(`unread-notifications-${activeVerifiedUserId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'notifications',
+          filter: `user_id=eq.${activeVerifiedUserId}`,
+        },
+        scheduleSync
+      )
+      .subscribe();
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshUnreadNotifications();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    return () => {
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      void client.removeChannel(channel);
+    };
+  }, [activeVerifiedUserId, refreshUnreadNotifications]);
+
+  const startTutorial = useCallback(() => {
+    if (!isAuthenticated || !isVerifiedMember) {
+      setGuestGateOpen(true);
+      return;
+    }
+    setRoute('home');
+    setTutorialManualOpen(true);
+  }, [isAuthenticated, isVerifiedMember]);
+
+  const closeManualTutorial = useCallback(() => {
+    setTutorialManualOpen(false);
+  }, []);
 
   const showToast = useCallback((text: string, tone: 'info' | 'success' | 'error' = 'info') => {
     if (toastTimerRef.current !== null) {
@@ -384,6 +478,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       refreshReferenceData,
       selectedQuizId,
       setSelectedQuizId,
+      unreadNotificationsCount,
+      refreshUnreadNotifications,
+      decrementUnreadNotifications,
+      tutorialManualOpen,
+      startTutorial,
+      closeManualTutorial,
     }),
     [
       route,
@@ -416,6 +516,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       referenceDataLoading,
       refreshReferenceData,
       selectedQuizId,
+      unreadNotificationsCount,
+      refreshUnreadNotifications,
+      decrementUnreadNotifications,
+      tutorialManualOpen,
+      startTutorial,
+      closeManualTutorial,
     ]
   );
 
