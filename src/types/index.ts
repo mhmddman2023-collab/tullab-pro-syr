@@ -35,11 +35,13 @@ export type NotificationType =
   | 'reward'
   | 'complaint'
   | 'advertisement'
-  | 'ad';
+  | 'ad'
+  | 'purchase';
 
 export type PointTxType =
   | 'quiz_reward'
   | 'referral_bonus'
+  | 'purchase_reward'
   | 'campaign_bonus'
   | 'redemption'
   | 'admin_adjustment';
@@ -121,6 +123,7 @@ export interface Profile {
   role: UserRole;
   points_balance: number;
   referral_code: string;
+  tullab_pro_id?: string | null;
   referred_by: string | null;
   is_verified: boolean;
   preferred_lang: Language;
@@ -324,6 +327,11 @@ export interface PointsTransaction {
   amount: number;
   description_ar: string;
   description_en: string | null;
+  reference_type?: string | null;
+  reference_id?: string | null;
+  merchant_name?: string | null;
+  invoice_reference?: string | null;
+  metadata?: Record<string, unknown> | null;
   created_at: string;
 }
 

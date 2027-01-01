@@ -1,7 +1,11 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
 import type { Session, User } from '@supabase/supabase-js';
 import { supabase, isBackendConfigured } from '../lib/supabase';
-import { fetchFavoriteOfferIds } from '../services/dataService';
+import { applyReferralCode, fetchFavoriteOfferIds } from '../services/dataService';
+import {
+  clearPendingReferralCode,
+  getPendingReferralCode,
+} from '../lib/referralAttribution';
 import type { Profile } from '../types';
 
 const HAS_ACCOUNT_KEY = 'tp-has-account';
@@ -50,6 +54,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const mountedRef = useRef(true);
   const profileRequestIdRef = useRef(0);
   const lastLoadedUserIdRef = useRef<string | null>(null);
+  const referralAttemptedForUserRef = useRef<string | null>(null);
 
   const markHasAccount = useCallback(() => {
     setHasAccountHistory(true);
@@ -165,6 +170,50 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, [session?.user?.id, session?.user?.email_confirmed_at, refreshFavorites]);
 
+  // Complete pending referral link attribution strictly after the referred student
+  // creates an account and finishes their first confirmed login (never on click/download).
+  useEffect(() => {
+    const userId = session?.user?.id;
+    const isConfirmed = Boolean(session?.user?.email_confirmed_at);
+    if (!userId || !isConfirmed || !profile || profile.id !== userId) return;
+    if (referralAttemptedForUserRef.current === userId) return;
+
+    const pendingCode = getPendingReferralCode();
+    if (!pendingCode) return;
+
+    // Already referred or self-referral: clear stored code without unnecessary RPC call
+    if (profile.referred_by) {
+      referralAttemptedForUserRef.current = userId;
+      clearPendingReferralCode();
+      return;
+    }
+    if (profile.referral_code && profile.referral_code.trim().toUpperCase() === pendingCode) {
+      referralAttemptedForUserRef.current = userId;
+      clearPendingReferralCode();
+      return;
+    }
+
+    referralAttemptedForUserRef.current = userId;
+    void applyReferralCode(pendingCode)
+      .then((res) => {
+        if (
+          res.ok ||
+          res.reason === 'already_referred' ||
+          res.reason === 'self_referral' ||
+          res.reason === 'invalid_code'
+        ) {
+          clearPendingReferralCode();
+        }
+        if (res.ok && (res.reward_points ?? 0) > 0 && mountedRef.current) {
+          void loadProfile(userId);
+        }
+      })
+      .catch(() => {
+        // Transient error: allow retry on next verified session load
+        referralAttemptedForUserRef.current = null;
+      });
+  }, [session?.user?.id, session?.user?.email_confirmed_at, profile, loadProfile]);
+
   const signOut = useCallback(async () => {
     if (supabase) {
       await supabase.auth.signOut();
@@ -175,6 +224,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setProfileLoading(false);
     setFavoriteOfferIds([]);
     setPendingVerificationEmail(null);
+    referralAttemptedForUserRef.current = null;
   }, []);
 
   const user = session?.user ?? null;

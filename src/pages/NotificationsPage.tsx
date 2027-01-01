@@ -22,6 +22,11 @@ import {
   formatExternalMapUrlForDevice,
   resolveNotificationDestination,
 } from '../lib/notificationDestination';
+import {
+  extractPurchaseNotificationDetails,
+  formatPurchaseTimestamp,
+  formatSypAmount,
+} from '../lib/purchaseNotification';
 import { toUserFriendlyError } from '../lib/errors';
 import { ListingDetailsView } from '../components/directory/ListingDetailsView';
 import type {
@@ -287,6 +292,16 @@ export function NotificationsPage() {
               ? formatExternalMapUrlForDevice(externalMapUrl)
               : null;
             const isOpeningThis = openingId === n.id;
+            const purchaseDetails = extractPurchaseNotificationDetails(n);
+            const displayTimestamp = purchaseDetails
+              ? formatPurchaseTimestamp(
+                  purchaseDetails.purchasedAt || n.created_at,
+                  lang
+                )
+              : new Date(n.created_at).toLocaleString(
+                  lang === 'ar' ? 'ar-SY' : 'en-US',
+                  { dateStyle: 'short', timeStyle: 'short' }
+                );
 
             return (
               <div
@@ -298,15 +313,14 @@ export function NotificationsPage() {
                 }`}
               >
                 <div className="flex items-start justify-between gap-4">
-                  <div className="space-y-1 min-w-0">
+                  <div className="space-y-1 min-w-0 flex-1">
                     <div className="text-[11px] font-semibold text-[#4F2987] dark:text-[#E4C981]">
-                      {getTypeLabel(n.notification_type)} ·{' '}
-                      {new Date(n.created_at).toLocaleDateString(lang === 'ar' ? 'ar-SY' : 'en-US')}
+                      {getTypeLabel(n.notification_type)} · {displayTimestamp}
                     </div>
                     <h2 className="text-sm font-bold text-[#1A1328] dark:text-[#F4EFFB]">
                       {lang === 'ar' ? n.title_ar : n.title_en || n.title_ar}
                     </h2>
-                    <p className="text-xs text-[#5C5172] dark:text-[#C5BCD9] leading-relaxed">
+                    <p className="text-xs text-[#5C5172] dark:text-[#C5BCD9] leading-relaxed whitespace-pre-line">
                       {lang === 'ar' ? n.body_ar : n.body_en || n.body_ar}
                     </p>
                   </div>
@@ -321,6 +335,86 @@ export function NotificationsPage() {
                     </button>
                   )}
                 </div>
+
+                {purchaseDetails && (
+                  <div className="rounded-2xl bg-[#F8F6FB] dark:bg-[#120D1D] border border-[#E7E2F1] dark:border-[#2C2244] p-3.5 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#ECE7F4] dark:border-[#2C2244]">
+                      <div className="space-y-0.5">
+                        <div className="text-xs font-bold text-[#1A1328] dark:text-[#F4EFFB]">
+                          {purchaseDetails.merchantName}
+                        </div>
+                        {displayTimestamp && (
+                          <div className="text-[10px] text-[#6D6282] dark:text-[#ACA0C3]">
+                            {displayTimestamp}
+                          </div>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-[#6D6282] dark:text-[#ACA0C3]">
+                        {t.notifications.invoiceRefLabel}:{' '}
+                        <span
+                          dir="ltr"
+                          className="font-mono-tabular font-semibold text-[#1A1328] dark:text-[#F4EFFB]"
+                        >
+                          {purchaseDetails.invoiceReference}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                      {purchaseDetails.originalAmount !== null && (
+                        <div>
+                          <div className="text-[10px] text-[#6D6282] dark:text-[#ACA0C3]">
+                            {t.notifications.originalAmountLabel}
+                          </div>
+                          <div
+                            dir="ltr"
+                            className="font-mono-tabular font-semibold text-[#1A1328] dark:text-[#F4EFFB]"
+                          >
+                            {formatSypAmount(purchaseDetails.originalAmount, lang)}
+                          </div>
+                        </div>
+                      )}
+                      {purchaseDetails.discountAmount !== null && (
+                        <div>
+                          <div className="text-[10px] text-[#6D6282] dark:text-[#ACA0C3]">
+                            {t.notifications.discountAmountLabel}
+                          </div>
+                          <div
+                            dir="ltr"
+                            className="font-mono-tabular font-semibold text-[#1F6A41] dark:text-[#8BE0B0]"
+                          >
+                            {formatSypAmount(purchaseDetails.discountAmount, lang)}
+                          </div>
+                        </div>
+                      )}
+                      {purchaseDetails.finalAmount !== null && (
+                        <div>
+                          <div className="text-[10px] text-[#6D6282] dark:text-[#ACA0C3]">
+                            {t.notifications.finalAmountLabel}
+                          </div>
+                          <div
+                            dir="ltr"
+                            className="font-mono-tabular font-bold text-[#3D1F69] dark:text-[#E4C981]"
+                          >
+                            {formatSypAmount(purchaseDetails.finalAmount, lang)}
+                          </div>
+                        </div>
+                      )}
+                      {purchaseDetails.pointsAwarded !== null && (
+                        <div>
+                          <div className="text-[10px] text-[#6D6282] dark:text-[#ACA0C3]">
+                            {t.notifications.pointsEarnedLabel}
+                          </div>
+                          <div
+                            dir="ltr"
+                            className="font-mono-tabular font-bold text-[#1F6A41] dark:text-[#8BE0B0]"
+                          >
+                            +{purchaseDetails.pointsAwarded}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 {/* Action buttons: rendered ONLY when a valid structured destination exists */}
                 {(destination || deviceMapUrl) && (() => {

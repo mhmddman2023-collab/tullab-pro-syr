@@ -13,6 +13,7 @@ import { getCopy } from '../i18n/translations';
 import { clearReferenceDataCache, fetchReferenceData } from '../services/dataService';
 import { supabase } from '../lib/supabase';
 import { hasInitialAuthCallback } from '../lib/authCallback';
+import { captureReferralFromUrl } from '../lib/referralAttribution';
 import { SYRIAN_GOVERNORATES, SYRIAN_UNIVERSITIES, DEFAULT_FACULTIES } from '../data/syriaReference';
 import { useAuth } from './AuthContext';
 
@@ -137,6 +138,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     mountedRef.current = true;
+    captureReferralFromUrl();
     return () => {
       mountedRef.current = false;
     };

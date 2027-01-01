@@ -711,6 +711,35 @@ export async function fetchPointsHistory(userId: string): Promise<PointsTransact
   return data as PointsTransaction[];
 }
 
+export interface PointsLedgerTotals {
+  purchasesTotal: number;
+  referralsTotal: number;
+}
+
+export async function fetchPointsLedgerTotals(userId: string): Promise<PointsLedgerTotals> {
+  if (!supabase) return { purchasesTotal: 0, referralsTotal: 0 };
+  const { data, error } = await supabase
+    .from('points_transactions')
+    .select('tx_type, amount')
+    .eq('user_id', userId)
+    .in('tx_type', ['purchase_reward', 'referral_bonus']);
+
+  if (error || !data) {
+    return { purchasesTotal: 0, referralsTotal: 0 };
+  }
+
+  let purchasesTotal = 0;
+  let referralsTotal = 0;
+  for (const row of data as Array<{ tx_type: string; amount: number }>) {
+    const amt = Number(row.amount);
+    if (!Number.isFinite(amt) || amt <= 0) continue;
+    if (row.tx_type === 'purchase_reward') purchasesTotal += amt;
+    if (row.tx_type === 'referral_bonus') referralsTotal += amt;
+  }
+
+  return { purchasesTotal, referralsTotal };
+}
+
 export async function fetchReferrals(userId: string): Promise<ReferralRecord[]> {
   if (!supabase) return [];
   const { data, error } = await supabase
